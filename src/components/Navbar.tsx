@@ -34,6 +34,8 @@ export const Navbar: React.FC = () => {
     setSelectedYear,
     resetToDefault,
     isServerConnected,
+    isSyncing,
+    pendingSyncCount,
     refreshServerData,
     firestoreQuotaStatus,
   } = useApp();
@@ -111,16 +113,23 @@ export const Navbar: React.FC = () => {
 
         {/* Right Action Bar */}
         <div className="flex items-center gap-2.5 sm:gap-4">
-          {/* Real-time Firebase & Server Sync Status */}
+          {/* Real-time cPanel & Server Sync Status */}
           <button
-            onClick={() => refreshServerData()}
+            onClick={() => refreshServerData(true)}
             className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-300 hover:text-white transition-all cursor-pointer"
-            title="Sinkronisasi Terpusat Cloud Firebase & Server Real-time (Data otomatis sinkron antar laptop / perangkat)"
+            title="Sinkronisasi Terpusat Server cPanel Real-time (Klik untuk tarik & kirim ulang data terbaru)"
           >
-            <span className={`w-2 h-2 rounded-full ${isServerConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-            <span className={`w-2 h-2 rounded-full ${isServerConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-            <span className="text-slate-300 font-semibold">{isServerConnected ? 'cPanel Server Aktif' : 'Offline'}</span>
-            <RefreshCw className="w-3 h-3 text-slate-400" />
+            <span className={`w-2 h-2 rounded-full ${pendingSyncCount > 0 ? 'bg-amber-400 animate-ping' : isServerConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+            <span className="text-slate-300 font-semibold">
+              {pendingSyncCount > 0
+                ? `${pendingSyncCount} Menunggu Sinkron`
+                : isSyncing
+                ? 'Menyinkronkan...'
+                : isServerConnected
+                ? 'cPanel Server Aktif'
+                : 'Offline'}
+            </span>
+            <RefreshCw className={`w-3 h-3 text-slate-400 ${isSyncing ? 'animate-spin text-emerald-400' : ''}`} />
           </button>
 
           {/* Tombol Kirim Pesan Siaran (Khusus Admin / Super Admin) */}

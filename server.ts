@@ -672,11 +672,19 @@ async function startServer() {
         parsed = JSON.parse(response.body);
       } catch {}
 
-      return res.json({
-        status: 'success',
-        success: true,
-        totalAset: parsed?.totalAset || dbState.asets.length,
-        message: parsed?.message || 'Batch data berhasil disinkronkan ke cPanel',
+      if (response.statusCode === 200 && parsed && (parsed.status === 'success' || parsed.success)) {
+        return res.json({
+          status: 'success',
+          success: true,
+          totalAset: parsed.totalAset || dbState.asets.length,
+          message: parsed.message || 'Batch data berhasil disinkronkan ke cPanel',
+        });
+      }
+
+      return res.status(502).json({
+        status: 'error',
+        success: false,
+        message: parsed?.message || `cPanel merespon status ${response.statusCode}`,
       });
     } catch (err: any) {
       return res.status(500).json({ status: 'error', success: false, message: err.message });
@@ -703,16 +711,22 @@ async function startServer() {
       }
       saveDatabase(dbState);
 
-      // Lightweight copy for cPanel
-      const light: Record<string, any> = { ...lockedItem };
-      if (typeof light.fotoAset === 'string' && light.fotoAset.length > 500) delete light.fotoAset;
-      if (typeof light.fotoBast === 'string' && light.fotoBast.length > 500) delete light.fotoBast;
-
-      callCpanelHttp('/cpanel-api.php?action=save_aset', 'POST', JSON.stringify(light)).catch((e) =>
-        console.warn('[cPanel Proxy save_aset error]:', e.message)
-      );
-
-      return res.json({ success: true, aset: lockedItem });
+      try {
+        const cpanelRes = await callCpanelHttp('/cpanel-api.php?action=save_aset', 'POST', JSON.stringify(lockedItem), undefined, 25000);
+        const parsed = JSON.parse(cpanelRes.body || '{}');
+        if (cpanelRes.statusCode === 200 && parsed?.status === 'success') {
+          return res.json({ success: true, aset: parsed.aset || lockedItem, totalAset: parsed.totalAset });
+        }
+        return res.status(502).json({
+          success: false,
+          localSaved: true,
+          aset: lockedItem,
+          message: parsed?.message || `cPanel merespon status ${cpanelRes.statusCode}`,
+        });
+      } catch (e: any) {
+        console.warn('[cPanel Proxy save_aset error]:', e.message);
+        return res.status(502).json({ success: false, localSaved: true, aset: lockedItem, message: e.message });
+      }
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
     }
@@ -731,9 +745,11 @@ async function startServer() {
       dbState.asets = dbState.asets.filter((a) => a.id !== id);
       saveDatabase(dbState);
 
-      callCpanelHttp('/cpanel-api.php?action=delete_aset', 'POST', JSON.stringify({ id })).catch((e) =>
-        console.warn('[cPanel Proxy delete_aset error]:', e.message)
-      );
+      try {
+        await callCpanelHttp('/cpanel-api.php?action=delete_aset', 'POST', JSON.stringify({ id }), undefined, 15000);
+      } catch (e: any) {
+        console.warn('[cPanel Proxy delete_aset error]:', e.message);
+      }
 
       return res.json({ success: true, total: dbState.asets.length });
     } catch (err: any) {
@@ -914,97 +930,98 @@ async function startServer() {
     res.json({ success: true, message: 'Data berhasil direset ke pengaturan awal' });
   });
 
-  // Fetch live database from cPanel hosting via server-to-server HTTPS (bypasses browser CORS & LiteSpeed 406)
-  app.get('/api/cpanel/data', async (req, res) => {
-    if (Date.now() < cpanelDataCooldownUntil) {
-      return res.json(dbState);
+  async function syncFromRemoteCpanel(force = false) {
+    if (!force && Date.now() < cpanelDataCooldownUntil) {
+      return null;
     }
     try {
       const response = await callCpanelHttp(`/cpanel-api.php?action=data&_t=${Date.now()}`, 'GET', '', undefined, 8000);
       if (response.statusCode === 200 && response.body) {
-        try {
-          const parsed = JSON.parse(response.body);
-          if (parsed && Array.isArray(parsed.asets) && parsed.asets.length > 0) {
-            const remoteDeleted = new Set<string>(Array.isArray(parsed.deletedIds) ? parsed.deletedIds : []);
-            const localDeleted = new Set<string>(dbState.deletedIds || []);
-            const map = new Map<string, Aset>(dbState.asets.map((a) => [a.id, a]));
-            const seenRemoteIds = new Set<string>();
+        const parsed = JSON.parse(response.body);
+        if (parsed && Array.isArray(parsed.asets) && parsed.asets.length > 0) {
+          const remoteDeleted = new Set<string>(Array.isArray(parsed.deletedIds) ? parsed.deletedIds : []);
+          const localDeleted = new Set<string>(dbState.deletedIds || []);
+          const map = new Map<string, Aset>(dbState.asets.map((a) => [a.id, a]));
+          const seenRemoteIds = new Set<string>();
 
-            const mergedAsets = parsed.asets
-              .filter((rAset: Aset) => rAset && rAset.id && !localDeleted.has(rAset.id))
-              .map((rAset: Aset) => {
-                seenRemoteIds.add(rAset.id);
-                const localAset = map.get(rAset.id);
-                if (!localAset) return rAset;
+          const mergedAsets = parsed.asets
+            .filter((rAset: Aset) => rAset && rAset.id && !localDeleted.has(rAset.id))
+            .map((rAset: Aset) => {
+              seenRemoteIds.add(rAset.id);
+              const localAset = map.get(rAset.id);
+              if (!localAset) return rAset;
 
-                let fotoAset = rAset.fotoAset;
-                if ((!fotoAset || fotoAset.length === 0) && localAset.fotoAset && localAset.fotoAset.length > 0) {
-                  fotoAset = localAset.fotoAset;
-                }
-                let fotoBast = rAset.fotoBast || localAset.fotoBast || '';
-
-                const localTime = new Date(localAset.updatedAt || 0).getTime();
-                const remoteTime = new Date(rAset.updatedAt || 0).getTime();
-
-                if (localTime > remoteTime) {
-                  return {
-                    ...rAset,
-                    ...localAset,
-                    fotoAset: (localAset.fotoAset && localAset.fotoAset.length > 0 ? localAset.fotoAset : fotoAset) || [],
-                    fotoBast: localAset.fotoBast || fotoBast,
-                  };
-                }
-
-                return {
-                  ...localAset,
-                  ...rAset,
-                  fotoAset: fotoAset || [],
-                  fotoBast,
-                };
-              });
-
-            // Include any active local assets not yet deleted remotely
-            for (const localAset of dbState.asets) {
-              if (localAset && localAset.id && !seenRemoteIds.has(localAset.id) && !remoteDeleted.has(localAset.id) && !localDeleted.has(localAset.id)) {
-                mergedAsets.unshift(localAset);
+              let fotoAset = rAset.fotoAset;
+              if ((!fotoAset || fotoAset.length === 0) && localAset.fotoAset && localAset.fotoAset.length > 0) {
+                fotoAset = localAset.fotoAset;
               }
-            }
+              const fotoBast = rAset.fotoBast || localAset.fotoBast || '';
 
-            const finalAsets = normalizeAsetRegisters(restoreMissingPhotos(mergedAsets), parsed.desas || dbState.desas).asets;
+              const localTime = new Date(localAset.updatedAt || 0).getTime();
+              const remoteTime = new Date(rAset.updatedAt || 0).getTime();
 
-            // Keep dbState and local data/database.json in sync with live cPanel
-            const combinedDeleted = Array.from(new Set([...(dbState.deletedIds || []), ...Array.from(remoteDeleted)]));
-            dbState.deletedIds = combinedDeleted;
-            dbState.asets = finalAsets;
-            if (Array.isArray(parsed.desas) && parsed.desas.length > 0) dbState.desas = parsed.desas;
-            if (Array.isArray(parsed.users) && parsed.users.length > 0) dbState.users = parsed.users;
-            if (Array.isArray(parsed.verifikasiList)) dbState.verifikasiList = parsed.verifikasiList;
-            if (Array.isArray(parsed.pengesahanList)) dbState.pengesahanList = parsed.pengesahanList;
-            if (parsed.kecamatanProfile) dbState.kecamatanProfile = parsed.kecamatanProfile;
-            dbState.updatedAt = parsed.updatedAt || new Date().toISOString();
-            try {
-              fs.writeFileSync(DB_FILE, JSON.stringify(dbState, null, 2), 'utf-8');
-            } catch {}
+              if (localTime > remoteTime) {
+                return {
+                  ...rAset,
+                  ...localAset,
+                  fotoAset: (localAset.fotoAset && localAset.fotoAset.length > 0 ? localAset.fotoAset : fotoAset) || [],
+                  fotoBast: localAset.fotoBast || fotoBast,
+                };
+              }
 
-            return res.json({
-              ...parsed,
-              deletedIds: combinedDeleted,
-              asets: finalAsets,
-              desas: dbState.desas,
-              users: dbState.users,
-              kecamatanProfile: dbState.kecamatanProfile,
+              return {
+                ...localAset,
+                ...rAset,
+                fotoAset: fotoAset || [],
+                fotoBast,
+              };
             });
+
+          // Include any active local assets not yet deleted remotely
+          for (const localAset of dbState.asets) {
+            if (localAset && localAset.id && !seenRemoteIds.has(localAset.id) && !remoteDeleted.has(localAset.id) && !localDeleted.has(localAset.id)) {
+              mergedAsets.unshift(localAset);
+            }
           }
-        } catch {
-          // If body is not json, fallback to dbState
+
+          const finalAsets = normalizeAsetRegisters(restoreMissingPhotos(mergedAsets), parsed.desas || dbState.desas).asets;
+
+          // Keep dbState and local data/database.json in sync with live cPanel
+          const combinedDeleted = Array.from(new Set([...(dbState.deletedIds || []), ...Array.from(remoteDeleted)]));
+          dbState.deletedIds = combinedDeleted;
+          dbState.asets = finalAsets;
+          if (Array.isArray(parsed.desas) && parsed.desas.length > 0) dbState.desas = parsed.desas;
+          if (Array.isArray(parsed.users) && parsed.users.length > 0) dbState.users = parsed.users;
+          if (Array.isArray(parsed.verifikasiList)) dbState.verifikasiList = parsed.verifikasiList;
+          if (Array.isArray(parsed.pengesahanList)) dbState.pengesahanList = parsed.pengesahanList;
+          if (parsed.kecamatanProfile) dbState.kecamatanProfile = parsed.kecamatanProfile;
+          dbState.updatedAt = parsed.updatedAt || new Date().toISOString();
+          try {
+            fs.writeFileSync(DB_FILE, JSON.stringify(dbState, null, 2), 'utf-8');
+          } catch {}
+
+          return {
+            ...parsed,
+            deletedIds: combinedDeleted,
+            asets: finalAsets,
+            desas: dbState.desas,
+            users: dbState.users,
+            kecamatanProfile: dbState.kecamatanProfile,
+          };
         }
       }
-      return res.json(dbState);
+      return null;
     } catch {
-      // Remote cPanel temporarily slow/unreachable: serve synced local dbState immediately and cool down 30s
-      cpanelDataCooldownUntil = Date.now() + 30000;
-      return res.json(dbState);
+      cpanelDataCooldownUntil = Date.now() + 5000;
+      return null;
     }
+  }
+
+  // Fetch live database from cPanel hosting via server-to-server HTTPS (bypasses browser CORS & LiteSpeed 406)
+  app.get('/api/cpanel/data', async (req, res) => {
+    const force = req.query.force === '1';
+    const synced = await syncFromRemoteCpanel(force);
+    return res.json(synced || dbState);
   });
 
   // Dedicated ZIP package info and streaming endpoints (bypasses iframe cookie check)
@@ -1306,6 +1323,10 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[SIPADES Server] Berjalan pada http://0.0.0.0:${PORT}`);
+    // Immediately synchronize local server state with live cPanel on boot
+    setTimeout(() => {
+      syncFromRemoteCpanel(true).catch(() => {});
+    }, 1500);
   });
 
   server.on('error', (err: any) => {

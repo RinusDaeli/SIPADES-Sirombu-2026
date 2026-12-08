@@ -118,8 +118,9 @@ export async function pingCpanel(customUrl?: string): Promise<{
   }
 }
 
-export async function fetchCpanelData(light: boolean = false): Promise<CpanelDatabase | null> {
+export async function fetchCpanelData(light: boolean = false, force: boolean = false): Promise<CpanelDatabase | null> {
   const lightParam = light ? '&light=1' : '';
+  const forceParam = force ? '&force=1' : '';
   const isProd = typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
 
   // On production domain, direct same-origin cpanel-api.php is authoritative
@@ -145,7 +146,7 @@ export async function fetchCpanelData(light: boolean = false): Promise<CpanelDat
 
   // In dev preview (or fallback): server-to-server proxy (bypasses browser CORS & LiteSpeed WAF)
   try {
-    const proxyRes = await fetch(`/api/cpanel/data?_t=${Date.now()}`, { cache: 'no-store' });
+    const proxyRes = await fetch(`/api/cpanel/data?_t=${Date.now()}${forceParam}`, { cache: 'no-store' });
     if (proxyRes.ok) {
       const data = await proxyRes.json();
       if (data && Array.isArray(data.asets) && data.asets.length > 0) {
@@ -198,21 +199,28 @@ export async function fetchCpanelData(light: boolean = false): Promise<CpanelDat
 
 export async function saveAsetToCpanel(aset: Aset): Promise<boolean> {
   const cleanAset = sanitizeAsetForCpanel(aset);
+  const isProd = typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
 
   // 1. Direct browser fetch if on production domain
-  try {
-    const isProd = typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
-    if (isProd) {
+  if (isProd) {
+    try {
       const ep = getCpanelEndpoint();
       const res = await fetch(`${ep}?action=save_aset`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cleanAset),
       });
-      if (res.ok) return true;
+      if (res.ok) {
+        try {
+          const data = await res.json();
+          if (!data || data.status === 'success' || data.success) return true;
+        } catch {
+          return true;
+        }
+      }
+    } catch (err) {
+      console.warn('[cPanel Service] Direct save notice:', err);
     }
-  } catch (err) {
-    console.warn('[cPanel Service] Direct save notice:', err);
   }
 
   // 2. Server proxy fallback (bypasses browser CORS & ModSecurity)
@@ -222,31 +230,48 @@ export async function saveAsetToCpanel(aset: Aset): Promise<boolean> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(cleanAset),
     });
-    if (proxyRes.ok) return true;
+    if (proxyRes.ok) {
+      try {
+        const pData = await proxyRes.json();
+        if (pData && pData.success !== false) return true;
+      } catch {
+        return true;
+      }
+    }
   } catch (proxyErr) {
     console.warn('[cPanel Service] Proxy save notice:', proxyErr);
+  }
+
+  // 3. Direct cross-origin fallback when running outside cPanel without working local proxy
+  if (!isProd) {
+    try {
+      const ep = getCpanelEndpoint();
+      const res = await fetch(`${ep}?action=save_aset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cleanAset),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (!data || data.status === 'success' || data.success) return true;
+      }
+    } catch {}
   }
 
   return false;
 }
 
-export async function saveBatchToCpanel(
-  asets: Aset[],
+async function postBatchChunkToCpanel(
+  cleanAsets: Record<string, any>[],
   extra?: Partial<CpanelDatabase>
 ): Promise<{ success: boolean; totalAset?: number; message?: string }> {
-  if ((!asets || asets.length === 0) && !extra) {
-    return { success: true };
-  }
-
-  const cleanAsets = (asets || []).map(sanitizeAsetForCpanel);
   const bodyPayload: Record<string, any> = {
     ...(extra || {}),
     asets: cleanAsets,
   };
-
   const isProd = typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
 
-  // 1. On production domain, post a single atomic batch_sync directly to cpanel-api.php
+  // 1. On production domain, post batch_sync directly to cpanel-api.php
   if (isProd) {
     try {
       const ep = getCpanelEndpoint();
@@ -257,11 +282,13 @@ export async function saveBatchToCpanel(
       });
       if (res.ok) {
         const data = await res.json();
-        return {
-          success: data?.status === 'success',
-          totalAset: data?.totalAset,
-          message: data?.message,
-        };
+        if (data?.status === 'success') {
+          return {
+            success: true,
+            totalAset: data?.totalAset,
+            message: data?.message,
+          };
+        }
       }
     } catch (err) {
       console.warn('[cPanel Service] Direct batch_sync notice:', err);
@@ -300,16 +327,101 @@ export async function saveBatchToCpanel(
       });
       if (res.ok) {
         const data = await res.json();
-        return {
-          success: data?.status === 'success',
-          totalAset: data?.totalAset,
-          message: data?.message,
-        };
+        if (data?.status === 'success') {
+          return {
+            success: true,
+            totalAset: data?.totalAset,
+            message: data?.message,
+          };
+        }
       }
     } catch {}
   }
 
   return { success: false, message: 'Gagal sinkronisasi batch ke cPanel' };
+}
+
+export async function saveBatchToCpanel(
+  asets: Aset[],
+  extra?: Partial<CpanelDatabase>
+): Promise<{ success: boolean; totalAset?: number; message?: string; failedIds?: string[] }> {
+  if ((!asets || asets.length === 0) && !extra) {
+    return { success: true };
+  }
+
+  const cleanAsets = (asets || []).map(sanitizeAsetForCpanel);
+  const fullJsonLen = JSON.stringify({ ...(extra || {}), asets: cleanAsets }).length;
+
+  // For single item or compact batch (< 450KB), try atomic single batch_sync first
+  if (cleanAsets.length <= 1 || fullJsonLen < 450000) {
+    const directRes = await postBatchChunkToCpanel(cleanAsets, extra);
+    if (directRes.success) {
+      return directRes;
+    }
+    if (cleanAsets.length === 1 && asets[0]) {
+      const ok = await saveAsetToCpanel(asets[0]);
+      if (ok) return { success: true, message: 'Aset disinkronkan ke cPanel' };
+      return { success: false, failedIds: [asets[0].id], message: directRes.message };
+    }
+  }
+
+  // Large or multi-unit photo batch: split into safe chunks (< 450KB each) so cPanel/ModSecurity never rejects oversized POSTs
+  const chunks: Aset[][] = [];
+  let curChunk: Aset[] = [];
+  let curSize = 0;
+
+  for (let i = 0; i < asets.length; i++) {
+    const raw = asets[i];
+    const clean = cleanAsets[i];
+    const itemSize = JSON.stringify(clean).length;
+    if (curChunk.length > 0 && (curSize + itemSize > 400000 || curChunk.length >= 10)) {
+      chunks.push(curChunk);
+      curChunk = [];
+      curSize = 0;
+    }
+    curChunk.push(raw);
+    curSize += itemSize;
+  }
+  if (curChunk.length > 0) chunks.push(curChunk);
+  if (chunks.length === 0 && extra) {
+    return postBatchChunkToCpanel([], extra);
+  }
+
+  const failedIds: string[] = [];
+  let lastTotalAset: number | undefined;
+
+  for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+    const chunkRaw = chunks[cIdx];
+    const chunkClean = chunkRaw.map(sanitizeAsetForCpanel);
+    const chunkRes = await postBatchChunkToCpanel(chunkClean, cIdx === 0 ? extra : undefined);
+    if (chunkRes.success) {
+      if (typeof chunkRes.totalAset === 'number') lastTotalAset = chunkRes.totalAset;
+      continue;
+    }
+
+    // Fallback per-item save_aset so valid items still persist on cPanel
+    for (const item of chunkRaw) {
+      const ok = await saveAsetToCpanel(item);
+      if (!ok) {
+        failedIds.push(item.id);
+      }
+    }
+  }
+
+  if (failedIds.length === 0) {
+    return {
+      success: true,
+      totalAset: lastTotalAset,
+      message: 'Batch data berhasil disinkronkan ke cPanel',
+    };
+  }
+
+  return {
+    success: false,
+    failedIds,
+    totalAset: lastTotalAset,
+    message: `${failedIds.length} aset belum berhasil dikirim ke cPanel`,
+  };
 }
 
 export async function deleteAsetFromCpanel(id: string): Promise<boolean> {

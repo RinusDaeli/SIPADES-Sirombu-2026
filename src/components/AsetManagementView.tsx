@@ -85,6 +85,8 @@ export const AsetManagementView: React.FC = () => {
     ajukanPenghapusan,
     selectedYear,
     isServerConnected,
+    isSyncing,
+    pendingSyncCount,
     refreshServerData,
     firestoreQuotaStatus,
     announcements,
@@ -571,7 +573,7 @@ export const AsetManagementView: React.FC = () => {
 
     if (count === 1) {
       const singleCode = freshCodes[0];
-      addAset({
+      const addRes = await addAset({
         desaId: formData.desaId,
         desaName: desa?.name || 'DESA',
         klasifikasi: formData.klasifikasi,
@@ -596,7 +598,11 @@ export const AsetManagementView: React.FC = () => {
         fotoAset: validPhotos,
         fotoBast: formData.fotoBast || undefined,
       });
-      showToast(`Berhasil menambahkan 1 unit aset: ${formData.namaAset} (${singleCode.kodeAset} • No. Reg: ${singleCode.nomorRegister})`);
+      if (addRes && !addRes.cpanelSynced) {
+        showToast(`⚠️ Aset ${formData.namaAset} tersimpan di perangkat ini, namun belum tersinkron ke server cPanel (periksa jaringan lalu klik Sinkronkan).`);
+      } else {
+        showToast(`Berhasil menambahkan 1 unit aset: ${formData.namaAset} (${singleCode.kodeAset} • No. Reg: ${singleCode.nomorRegister})`);
+      }
     } else {
       // Multiple units purchase: ciptakan data barang yang sama persis, cuma kode asetnya yang berbeda (otomatis)
       // Jika total dibagi jumlah unit menghasilkan koma, selisihnya ditambahkan (+Rp 1) pada unit-unit terakhir
@@ -637,14 +643,20 @@ export const AsetManagementView: React.FC = () => {
         };
       });
 
-      await addAsetBatch(batchItems);
+      const batchRes = await addAsetBatch(batchItems);
       const priceSummaryToast =
         batchPriceDist && batchPriceDist.remainder > 0
           ? ` (${batchPriceDist.baseCount} unit @ ${formatRupiah(batchPriceDist.basePrice)} & ${batchPriceDist.adjustedCount} unit terakhir @ ${formatRupiah(batchPriceDist.adjustedPrice)})`
           : '';
-      showToast(
-        `Berhasil mendaftarkan ${count} unit barang "${formData.namaAset}"${priceSummaryToast} dengan kode aset urut otomatis: ${freshCodes[0].kodeAset} s/d ${freshCodes[count - 1].kodeAset}`
-      );
+      if (batchRes && !batchRes.cpanelSynced) {
+        showToast(
+          `⚠️ ${count} unit "${formData.namaAset}" tersimpan di perangkat ini, namun belum seluruhnya tersinkron ke server cPanel. Pastikan internet stabil lalu klik tombol Sinkronkan.`
+        );
+      } else {
+        showToast(
+          `Berhasil mendaftarkan ${count} unit barang "${formData.namaAset}"${priceSummaryToast} dengan kode aset urut otomatis: ${freshCodes[0].kodeAset} s/d ${freshCodes[count - 1].kodeAset}`
+        );
+      }
     }
 
     // Auto expand accordion desa dan reset filter agar aset yang baru diinput langsung terlihat jelas di layar
@@ -905,25 +917,32 @@ export const AsetManagementView: React.FC = () => {
               title="Klik untuk melihat status sinkronisasi antar perangkat & kode transfer"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${peerCount > 0 || isServerConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+                <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${pendingSyncCount > 0 ? 'bg-amber-400 animate-ping' : peerCount > 0 || isServerConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
                 <div className="flex flex-col min-w-0">
                   <span className="font-bold text-white text-[11px] leading-tight truncate group-hover:text-emerald-300 transition-colors">
-                    {peerCount > 0 ? `Terhubung (${peerCount} Online)` : isServerConnected ? 'Terhubung Antar Laptop' : 'Mode Offline / Terputus'}
+                    {pendingSyncCount > 0
+                      ? `${pendingSyncCount} Aset Menunggu Sinkron`
+                      : peerCount > 0
+                      ? `Terhubung (${peerCount} Online)`
+                      : isServerConnected
+                      ? 'Terhubung Antar Laptop'
+                      : 'Mode Offline / Terputus'}
                   </span>
                   <span className="text-[10px] text-emerald-400/90 truncate font-mono">
-                    P2P & Cloud Relay Aktif
+                    {isSyncing ? 'Menyinkronkan data...' : 'Sinkronisasi cPanel Aktif'}
                   </span>
                 </div>
               </div>
               <div
-                onClick={(e) => {
+                onClick={async (e) => {
                   e.stopPropagation();
-                  refreshServerData();
+                  const res = await refreshServerData(true);
+                  if (res?.message) showToast(res.message);
                 }}
                 className="p-1 rounded-lg bg-emerald-950/80 hover:bg-emerald-800 text-emerald-300 hover:text-white transition-colors cursor-pointer shrink-0"
                 title="Sinkronkan data sekarang"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
               </div>
             </button>
           )}

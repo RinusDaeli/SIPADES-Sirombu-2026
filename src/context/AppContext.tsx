@@ -73,8 +73,10 @@ interface AppContextType {
   selectedDesaFilter: string; // 'all' or desaId
   setSelectedDesaFilter: (desaId: string) => void;
   isServerConnected: boolean;
+  isSyncing: boolean;
+  pendingSyncCount: number;
   lastSyncTime: Date;
-  refreshServerData: (force?: boolean) => Promise<void>;
+  refreshServerData: (force?: boolean) => Promise<{ success: boolean; totalAset?: number; syncedPendingCount?: number; message?: string }>;
   firestoreQuotaStatus: FirestoreQuotaStatus;
   firestoreQuotaDetail: string;
   checkFirestoreQuotaStatus: () => Promise<{ status: FirestoreQuotaStatus; detail: string; timestamp: Date }>;
@@ -107,13 +109,13 @@ interface AppContextType {
   deleteUser: (id: string) => { success: boolean; message?: string };
   
   // Assets
-  addAset: (data: Omit<Aset, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => void;
-  addAsetBatch: (items: Omit<Aset, 'id' | 'createdAt' | 'updatedAt' | 'status'>[]) => Promise<{ success: boolean; count: number }>;
+  addAset: (data: Omit<Aset, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => Promise<{ success: boolean; cpanelSynced: boolean; count: number }>;
+  addAsetBatch: (items: Omit<Aset, 'id' | 'createdAt' | 'updatedAt' | 'status'>[]) => Promise<{ success: boolean; cpanelSynced: boolean; count: number }>;
   updateAset: (
     id: string,
     data: Partial<Aset>,
     options?: { bypassVerificationLock?: boolean }
-  ) => { success: boolean; message?: string; photoOnly?: boolean };
+  ) => { success: boolean; message?: string; photoOnly?: boolean; cpanelSynced?: boolean };
   deleteAset: (id: string) => { success: boolean; message?: string };
   perbaikiSemuaNomorRegister: () => Promise<{ fixedCount: number; message: string }>;
   
@@ -202,6 +204,7 @@ const STORAGE_KEYS = {
   PENGESAHAN: 'sipad_pengesahan_v2',
   KECAMATAN_PROFILE: 'sipad_kecamatan_profile_v2',
   YEAR: 'sipad_year_v2',
+  PENDING_SYNC_IDS: 'sipades_pending_sync_ids_v1',
 };
 
 /**
@@ -508,6 +511,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [selectedDesaFilter, setSelectedDesaFilter] = useState<string>('all');
   const [isServerConnected, setIsServerConnected] = useState<boolean>(true);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [pendingSyncIds, setPendingSyncIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.PENDING_SYNC_IDS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.filter((x) => typeof x === 'string' && x.length > 0);
+      }
+    } catch {}
+    return [];
+  });
+  const pendingSyncIdsRef = useRef<string[]>(pendingSyncIds);
+  useEffect(() => {
+    pendingSyncIdsRef.current = pendingSyncIds;
+    try {
+      localStorage.setItem(STORAGE_KEYS.PENDING_SYNC_IDS, JSON.stringify(pendingSyncIds));
+    } catch {}
+  }, [pendingSyncIds]);
   const [lastSyncTime, setLastSyncTime] = useState<Date>(new Date());
   const cpanelBootLoadedRef = useRef(false);
 
@@ -701,19 +722,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
-  const lastKnownCpanelCount = useRef<number>(asets.length);
+  const lastKnownCpanelCount = useRef<number>(asets.filter((a) => a.status !== 'terhapus').length);
   const lastKnownCpanelUpdated = useRef<string>('');
   const pausePulseUntil = useRef<number>(0);
 
   useEffect(() => {
-    lastKnownCpanelCount.current = asets.length;
-  }, [asets.length]);
+    lastKnownCpanelCount.current = asets.filter((a) => a.status !== 'terhapus').length;
+  }, [asets]);
+
+  const markPendingSyncIds = useCallback((idsToAdd: string[], idsToRemove: string[] = []) => {
+    if (idsToAdd.length === 0 && idsToRemove.length === 0) return;
+    setPendingSyncIds((prev) => {
+      const nextSet = new Set(prev);
+      idsToAdd.forEach((id) => { if (id) nextSet.add(id); });
+      idsToRemove.forEach((id) => nextSet.delete(id));
+      const arr = Array.from(nextSet);
+      pendingSyncIdsRef.current = arr;
+      try {
+        localStorage.setItem(STORAGE_KEYS.PENDING_SYNC_IDS, JSON.stringify(arr));
+      } catch {}
+      return arr;
+    });
+  }, []);
+
+  const flushPendingSyncQueue = useCallback(async (): Promise<number> => {
+    const pending = pendingSyncIdsRef.current;
+    if (!pending || pending.length === 0) return 0;
+    const pool = asetsRef.current;
+    const itemsToPush = pool.filter((a) => pending.includes(a.id));
+    if (itemsToPush.length === 0) {
+      markPendingSyncIds([], pending);
+      return 0;
+    }
+    try {
+      const res = await saveBatchToCpanel(itemsToPush);
+      const failedSet = new Set(res.failedIds || (res.success ? [] : itemsToPush.map((i) => i.id)));
+      const succeededIds = itemsToPush.map((i) => i.id).filter((id) => !failedSet.has(id));
+      if (succeededIds.length > 0) {
+        markPendingSyncIds([], succeededIds);
+      }
+      if (res.success) {
+        setIsServerConnected(true);
+      }
+      return succeededIds.length;
+    } catch {
+      return 0;
+    }
+  }, [markPendingSyncIds]);
 
   // Central cPanel Web Hosting Synchronization (100% cPanel Unlimited Storage)
   const refreshServerData = useCallback(
-    async (_force = false) => {
+    async (force = false) => {
+      setIsSyncing(true);
       try {
-        const cpData = await fetchCpanelData();
+        const syncedPendingCount = await flushPendingSyncQueue();
+        const cpData = await fetchCpanelData(false, force);
         if (cpData && Array.isArray(cpData.asets) && cpData.asets.length > 0) {
           const remoteDeleted = Array.isArray(cpData.deletedIds) ? cpData.deletedIds : [];
           const effectiveDeleted = new Set<string>(deletedAssetIds);
@@ -751,7 +814,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             registerRepairSyncedRef.current = true;
             pausePulseUntil.current = Date.now() + 15000;
             saveBatchToCpanel(unsyncedToPush)
-              .catch((err) => console.warn('[cPanel] Auto-push unsynced assets notice:', err))
+              .then((res) => {
+                if (!res.success) {
+                  markPendingSyncIds(res.failedIds || unsyncedToPush.map((u) => u.id));
+                }
+              })
+              .catch((err) => {
+                console.warn('[cPanel] Auto-push unsynced assets notice:', err);
+                markPendingSyncIds(unsyncedToPush.map((u) => u.id));
+              })
               .finally(() => {
                 registerRepairSyncedRef.current = false;
               });
@@ -780,14 +851,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           setIsServerConnected(true);
           setLastSyncTime(new Date());
-          lastKnownCpanelCount.current = merged.length;
+          const activeTotal = merged.filter((a) => a.status !== 'terhapus').length;
+          lastKnownCpanelCount.current = activeTotal;
           if (cpData.updatedAt) lastKnownCpanelUpdated.current = cpData.updatedAt;
+
+          return {
+            success: true,
+            totalAset: activeTotal,
+            syncedPendingCount,
+            message: `Data disinkronkan (${activeTotal} aset aktif di server cPanel).`,
+          };
         }
-      } catch (e) {
+        setIsServerConnected(false);
+        return {
+          success: false,
+          totalAset: asetsRef.current.length,
+          syncedPendingCount,
+          message: 'Server cPanel belum merespon, menampilkan data cache lokal.',
+        };
+      } catch (e: any) {
         console.warn('[cPanel Sync] refreshServerData error:', e);
+        setIsServerConnected(false);
+        return {
+          success: false,
+          totalAset: asetsRef.current.length,
+          syncedPendingCount: 0,
+          message: e?.message || 'Gagal sinkronisasi ke cPanel',
+        };
+      } finally {
+        setIsSyncing(false);
       }
     },
-    [desas, persistAsetsSafely, deletedAssetIds, mergeCpanelWithLocal]
+    [desas, persistAsetsSafely, deletedAssetIds, mergeCpanelWithLocal, flushPendingSyncQueue, markPendingSyncIds]
   );
 
   // Pure cPanel Central Database Synchronization (Disconnected from Firebase)
@@ -798,7 +893,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const loadAuthoritativeCpanelData = async () => {
       try {
         const [cpData, idbAsets] = await Promise.all([
-          fetchCpanelData(),
+          fetchCpanelData(false, true),
           loadAsetsFromIndexedDB().catch(() => [] as Aset[]),
         ]);
 
@@ -862,14 +957,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (unsyncedToPush.length > 0) {
             pausePulseUntil.current = Date.now() + 15000;
-            saveBatchToCpanel(unsyncedToPush).catch((err) =>
-              console.warn('[cPanel Boot] Push unsynced local assets notice:', err)
-            );
+            saveBatchToCpanel(unsyncedToPush)
+              .then((res) => {
+                if (!res.success) {
+                  markPendingSyncIds(res.failedIds || unsyncedToPush.map((u) => u.id));
+                }
+              })
+              .catch((err) => {
+                console.warn('[cPanel Boot] Push unsynced local assets notice:', err);
+                markPendingSyncIds(unsyncedToPush.map((u) => u.id));
+              });
           }
 
           if (Array.isArray(cpData.desas) && cpData.desas.length > 0) {
             setDesas((prev) => {
-              if (prev.length === cpData.desas!.length) return prev;
               const map = new Map<string, Desa>(prev.map((d) => [d.id, d]));
               cpData.desas!.forEach((cd) => {
                 if (cd && cd.id) {
@@ -885,7 +986,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (Array.isArray(cpData.users) && cpData.users.length > 0) {
             setUsers((prev) => {
-              if (prev.length === cpData.users!.length) return prev;
               const map = new Map<string, User>(prev.map((u) => [u.id, u]));
               cpData.users!.forEach((u) => {
                 if (u && u.id) map.set(u.id, u);
@@ -913,6 +1013,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           setIsServerConnected(true);
           setLastSyncTime(new Date());
+          lastKnownCpanelCount.current = merged.filter((a) => a.status !== 'terhapus').length;
+          if (cpData.updatedAt) {
+            lastKnownCpanelUpdated.current = cpData.updatedAt;
+          }
         }
       } catch (err) {
         console.warn('[cPanel Boot] Load notice:', err);
@@ -920,7 +1024,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     loadAuthoritativeCpanelData();
-  }, [desas, deletedAssetIds, mergeCpanelWithLocal, persistAsetsSafely]);
+  }, [desas, deletedAssetIds, mergeCpanelWithLocal, persistAsetsSafely, markPendingSyncIds]);
 
   // Real-time Multi-Laptop Synchronization via SSE & Central Server
   useEffect(() => {
@@ -1031,7 +1135,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [persistAsetsSafely, deletedAssetIds]);
 
-  // Automatic Real-Time Pulse for cPanel Web Hosting (Always Realtime without manual pull)
+  // Automatic Real-Time Pulse for cPanel Web Hosting (Always Realtime every 15s + on focus/visibility/online)
   useEffect(() => {
     let isChecking = false;
 
@@ -1040,9 +1144,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (Date.now() < pausePulseUntil.current) return;
       isChecking = true;
       try {
+        if (pendingSyncIdsRef.current.length > 0) {
+          await flushPendingSyncQueue();
+        }
         const ping = await pingCpanel();
         if (ping.success && typeof ping.totalAset === 'number') {
-          // Detect changes in cPanel database (total assets or update timestamp)
+          setIsServerConnected(true);
+          // Detect changes in cPanel database (total active assets or update timestamp)
           const isCpanelPartial = ping.totalAset < 50 && asetsRef.current.length > 300;
           const countDiffers = !isCpanelPartial && ping.totalAset !== lastKnownCpanelCount.current;
           const timeDiffers = Boolean(ping.updatedAt && lastKnownCpanelUpdated.current && ping.updatedAt !== lastKnownCpanelUpdated.current);
@@ -1062,17 +1170,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
-    // Gentle periodic heartbeat every 60 seconds (prevents Rate exceeded and respects hosting limits)
     const pulseInterval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         checkCpanelPulse();
       }
-    }, 60000);
+    }, 15000);
+
+    const handleWakeSync = () => {
+      if (document.visibilityState === 'visible') {
+        checkCpanelPulse();
+      }
+    };
+
+    window.addEventListener('focus', handleWakeSync);
+    window.addEventListener('online', handleWakeSync);
+    document.addEventListener('visibilitychange', handleWakeSync);
 
     return () => {
       clearInterval(pulseInterval);
+      window.removeEventListener('focus', handleWakeSync);
+      window.removeEventListener('online', handleWakeSync);
+      document.removeEventListener('visibilitychange', handleWakeSync);
     };
-  }, [refreshServerData]);
+  }, [refreshServerData, flushPendingSyncQueue]);
 
   // Multi-Device Synchronization Engine (Cross-Browser, Cross-Laptop, Vercel & P2P)
   const importSyncPayload = useCallback((payload: FullSyncPayload) => {
@@ -1476,9 +1596,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Asset Management
   const addAsetBatch = async (items: Omit<Aset, 'id' | 'createdAt' | 'updatedAt' | 'status'>[]) => {
     if (!currentUser || currentUser.role === 'inspektorat') {
-      return { success: false, count: 0 };
+      return { success: false, cpanelSynced: false, count: 0 };
     }
-    if (!items || items.length === 0) return { success: false, count: 0 };
+    if (!items || items.length === 0) return { success: false, cpanelSynced: false, count: 0 };
     const now = new Date().toISOString();
     pausePulseUntil.current = Date.now() + 15000;
     const rawNewAsets: Aset[] = items.map((data, idx) => {
@@ -1520,16 +1640,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       kecamatanProfile,
     });
 
-    // Atomic single-request batch sync to cPanel Hosting (avoids concurrent save_aset race conditions)
-    await saveBatchToCpanel(newAsets).catch((err) =>
-      console.warn('[cPanel] Batch aset save failed:', err)
-    );
+    // Atomic chunk-safe batch sync to cPanel Hosting with automatic retry tracking
+    let cpanelSynced = false;
+    try {
+      const res = await saveBatchToCpanel(newAsets);
+      cpanelSynced = Boolean(res.success);
+      if (!res.success) {
+        const failed = res.failedIds && res.failedIds.length > 0 ? res.failedIds : newAsets.map((a) => a.id);
+        markPendingSyncIds(failed);
+        setIsServerConnected(false);
+      } else {
+        setIsServerConnected(true);
+        setLastSyncTime(new Date());
+      }
+    } catch (err) {
+      console.warn('[cPanel] Batch aset save failed:', err);
+      markPendingSyncIds(newAsets.map((a) => a.id));
+      setIsServerConnected(false);
+    }
 
-    return { success: true, count: newAsets.length };
+    return { success: true, cpanelSynced, count: newAsets.length };
   };
 
-  const addAset = (data: Omit<Aset, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => {
-    if (!currentUser || currentUser.role === 'inspektorat') return;
+  const addAset = async (data: Omit<Aset, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => {
+    if (!currentUser || currentUser.role === 'inspektorat') {
+      return { success: false, cpanelSynced: false, count: 0 };
+    }
     // Jika aset yang diisi lebih dari 1 (misal volume: "5 Unit", "10 Buah", atau volume angka > 1),
     // langsung gandakan aset tersebut dengan nomor registrasi yang berbeda-beda secara otomatis
     let unitCount = 1;
@@ -1556,9 +1692,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         nilaiPerolehan: priceDist.prices[idx],
         volume: '1 Unit',
       }));
-      addAsetBatch(batchItems);
+      return addAsetBatch(batchItems);
     } else {
-      addAsetBatch([data]);
+      return addAsetBatch([data]);
     }
   };
 
@@ -1634,7 +1770,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const target = lockedTarget || updated.find((a) => a.id === id);
       if (target) {
-        saveAsetToCpanel(target).catch((err) => console.warn('[cPanel] Aset update failed:', err));
+        saveAsetToCpanel(target)
+          .then((ok) => {
+            if (!ok) {
+              markPendingSyncIds([target.id]);
+              setIsServerConnected(false);
+            } else {
+              markPendingSyncIds([], [target.id]);
+              setIsServerConnected(true);
+              setLastSyncTime(new Date());
+            }
+          })
+          .catch((err) => {
+            console.warn('[cPanel] Aset update failed:', err);
+            markPendingSyncIds([target.id]);
+            setIsServerConnected(false);
+          });
         syncManager.broadcastAsetUpdate(target);
       }
 
@@ -2893,6 +3044,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         selectedDesaFilter,
         setSelectedDesaFilter,
         isServerConnected,
+        isSyncing,
+        pendingSyncCount: pendingSyncIds.length,
         lastSyncTime,
         refreshServerData,
         firestoreQuotaStatus,
