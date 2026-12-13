@@ -83,6 +83,48 @@ function releaseDbLock($lockFp) {
     }
 }
 
+function isAsetVerifiedLock($aset, $verifikasiList, $pengesahanList) {
+    if (!is_array($aset)) return false;
+    if (($aset['status'] ?? '') === 'terhapus') return false;
+    $sv = $aset['statusVerifikasi'] ?? '';
+    if ($sv === 'perlu_perbaikan' || $sv === 'sedang_diproses' || $sv === 'belum_diverifikasi') {
+        return false;
+    }
+    if ($sv === 'sudah_diverifikasi') {
+        return true;
+    }
+    $aid = $aset['id'] ?? '';
+    $hasPending = false;
+    $hasApproved = false;
+    if (is_array($verifikasiList)) {
+        foreach ($verifikasiList as $v) {
+            if (!is_array($v)) continue;
+            if (($v['asetId'] ?? '') === $aid) {
+                if (($v['status'] ?? '') === 'menunggu_verifikasi') $hasPending = true;
+                if (($v['status'] ?? '') === 'disetujui') $hasApproved = true;
+            }
+        }
+    }
+    $st = $aset['status'] ?? '';
+    if ($hasPending || $st === 'mutasi_diajukan' || $st === 'terhapus_diajukan') {
+        return false;
+    }
+    if ($hasApproved) {
+        return true;
+    }
+    if (is_array($pengesahanList)) {
+        $desaId = $aset['desaId'] ?? '';
+        $tahun = intval($aset['tahunPerolehan'] ?? 0);
+        foreach ($pengesahanList as $p) {
+            if (!is_array($p)) continue;
+            if (($p['desaId'] ?? '') === $desaId && intval($p['tahun'] ?? 0) === $tahun && ($p['status'] ?? '') === 'disetujui') {
+                return true;
+            }
+        }
+    }
+    return true;
+}
+
 function getDatabase($file) {
     if (!file_exists($file)) return null;
     $content = @file_get_contents($file);
@@ -808,6 +850,28 @@ switch ($action) {
         $lockFp = acquireDbLock($dbFile);
         $db = getDatabase($dbFile) ?: [];
         $asets = isset($db['asets']) && is_array($db['asets']) ? $db['asets'] : [];
+        $verifikasiListDb = isset($db['verifikasiList']) && is_array($db['verifikasiList']) ? $db['verifikasiList'] : [];
+        $pengesahanListDb = isset($db['pengesahanList']) && is_array($db['pengesahanList']) ? $db['pengesahanList'] : [];
+
+        $verifiedCount = 0;
+        foreach ($asets as $a) {
+            if (!is_array($a)) continue;
+            if (($a['desaId'] ?? '') === $desaId && isAsetVerifiedLock($a, $verifikasiListDb, $pengesahanListDb)) {
+                $verifiedCount++;
+            }
+        }
+        if ($verifiedCount > 0) {
+            releaseDbLock($lockFp);
+            http_response_code(409);
+            echo json_encode([
+                'status' => 'error',
+                'code' => 'VERIFIED_ASSETS_EXIST',
+                'verifiedCount' => $verifiedCount,
+                'message' => "Penghapusan ditolak! Terdapat $verifiedCount aset pada desa ini yang sudah diverifikasi/disahkan. Batalkan pengesahan seluruh aset tersebut terlebih dahulu sebelum mengosongkan data desa."
+            ]);
+            exit;
+        }
+
         $newAsets = [];
         $deletedIds = isset($db['deletedIds']) && is_array($db['deletedIds']) ? $db['deletedIds'] : [];
         $removedIds = [];

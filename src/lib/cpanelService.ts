@@ -492,7 +492,7 @@ export async function deleteDesaAsetsFromCpanel(params: {
   verifikasiList?: PermohonanVerifikasi[];
   pengesahanList?: PengesahanLaporan[];
   requestRole?: string;
-}): Promise<{ success: boolean; message?: string }> {
+}): Promise<{ success: boolean; rejectedByVerification?: boolean; message?: string }> {
   const {
     desaId,
     deletedIds,
@@ -517,11 +517,18 @@ export async function deleteDesaAsetsFromCpanel(params: {
           requestRole,
         }),
       });
-      if (res.ok) {
-        const data = await res.json().catch(() => null);
-        if (data?.status === 'success') {
-          return { success: true, message: data.message };
-        }
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.status === 'success') {
+        return { success: true, message: data.message };
+      }
+      if (res.status === 409 || data?.code === 'VERIFIED_ASSETS_EXIST') {
+        return {
+          success: false,
+          rejectedByVerification: true,
+          message:
+            data?.message ||
+            'Penghapusan ditolak! Masih terdapat aset yang sudah diverifikasi/disahkan.',
+        };
       }
       if (res.status === 404) {
         // Fallback kompatibel jika cpanel-api.php versi lama belum di-update di hosting
@@ -560,8 +567,18 @@ export async function deleteDesaAsetsFromCpanel(params: {
         requestRole,
       }),
     });
+    const data = await proxyRes.json().catch(() => null);
+    if (proxyRes.status === 409 || data?.rejectedByVerification) {
+      return {
+        success: false,
+        rejectedByVerification: true,
+        message:
+          data?.error ||
+          data?.message ||
+          'Penghapusan ditolak! Masih terdapat aset yang sudah diverifikasi/disahkan.',
+      };
+    }
     if (proxyRes.ok) {
-      const data = await proxyRes.json().catch(() => null);
       return { success: Boolean(data?.cpanelSynced ?? data?.success), message: data?.message };
     }
   } catch (proxyErr) {

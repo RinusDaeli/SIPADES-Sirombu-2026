@@ -1961,6 +1961,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const clearVerifikasi = options?.clearVerifikasi !== false;
     const pool = asetsRef.current.length > 0 ? asetsRef.current : asets;
     const targetAsets = pool.filter((a) => a && a.desaId === desaId);
+    const desaLabel = desas.find((d) => d.id === desaId)?.name || desaId;
+
+    const verifiedAsets = targetAsets.filter((a) =>
+      isAsetLockedByVerification(a, verifikasiList, pengesahanList)
+    );
+    if (verifiedAsets.length > 0) {
+      return {
+        success: false,
+        deletedCount: 0,
+        cpanelSynced: false,
+        message: `Penghapusan ditolak! Terdapat ${verifiedAsets.length} aset di ${desaLabel} yang sudah diverifikasi/disahkan. Batalkan pengesahan seluruh aset tersebut terlebih dahulu sebelum mengosongkan data desa.`,
+      };
+    }
+
     const removedIds = targetAsets.map((a) => a.id).filter(Boolean);
 
     const nextVerif = clearVerifikasi
@@ -1983,25 +1997,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    pausePulseUntil.current = Date.now() + 20000;
-
-    // 1. Catat seluruh ID aset desa ke tombstone agar tidak pernah muncul kembali saat sync
     const nextDeletedSet = new Set(deletedAssetIdsRef.current);
     removedIds.forEach((id) => nextDeletedSet.add(id));
     const allDeletedIds = Array.from(nextDeletedSet);
+    const remainingAsets = pool.filter((a) => a && a.desaId !== desaId);
+
+    pausePulseUntil.current = Date.now() + 20000;
+
+    // 1. Verifikasi & kosongkan di server lokal / hosting cPanel terlebih dahulu
+    //    Jika server mendeteksi ada aset yang sudah diverifikasi/disahkan (mis. dari perangkat lain), tolak sebelum mengubah state lokal.
+    const cpanelRes = await deleteDesaAsetsFromCpanel({
+      desaId,
+      deletedIds: removedIds,
+      allDeletedIds,
+      remainingAsets,
+      clearVerifikasi,
+      verifikasiList: nextVerif,
+      pengesahanList: nextPengesahan,
+      requestRole: currentUser.role,
+    });
+
+    if (cpanelRes.rejectedByVerification) {
+      refreshServerData(true).catch(() => {});
+      return {
+        success: false,
+        deletedCount: 0,
+        cpanelSynced: false,
+        message:
+          cpanelRes.message ||
+          `Penghapusan ditolak! Terdapat aset di ${desaLabel} yang sudah diverifikasi/disahkan. Batalkan pengesahan terlebih dahulu.`,
+      };
+    }
+
+    // 2. Catat seluruh ID aset desa ke tombstone agar tidak pernah muncul kembali saat sync
     deletedAssetIdsRef.current = nextDeletedSet;
     setDeletedAssetIds(nextDeletedSet);
     try {
       localStorage.setItem(STORAGE_KEYS.DELETED_ASETS, JSON.stringify(allDeletedIds));
     } catch {}
 
-    // 2. Bersihkan antrean pending sync milik aset-aset yang dihapus
+    // 3. Bersihkan antrean pending sync milik aset-aset yang dihapus
     if (removedIds.length > 0) {
       markPendingSyncIds([], removedIds);
     }
 
-    // 3. Hapus seluruh aset desa dari state, localStorage, dan IndexedDB
-    const remainingAsets = pool.filter((a) => a && a.desaId !== desaId);
+    // 4. Hapus seluruh aset desa dari state, localStorage, dan IndexedDB
     asetsRef.current = remainingAsets;
     lastKnownCpanelCount.current = remainingAsets.filter((a) => a.status !== 'terhapus').length;
     setAsets(remainingAsets);
@@ -2015,7 +2055,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       safeLocalStorageSetItem(STORAGE_KEYS.PENGESAHAN, JSON.stringify(nextPengesahan));
     }
 
-    // 4. Siarkan pembaruan ke perangkat lain (P2P + Cloud Relay)
+    // 5. Siarkan pembaruan ke perangkat lain (P2P + Cloud Relay)
     syncManager.broadcastChange({
       version: 2,
       timestamp: new Date().toISOString(),
@@ -2028,24 +2068,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       kecamatanProfile,
     });
 
-    // 5. Kosongkan langsung di server lokal & hosting cPanel (termasuk hapus foto fisik di /uploads/)
-    const cpanelRes = await deleteDesaAsetsFromCpanel({
-      desaId,
-      deletedIds: removedIds,
-      allDeletedIds,
-      remainingAsets,
-      clearVerifikasi,
-      verifikasiList: nextVerif,
-      pengesahanList: nextPengesahan,
-      requestRole: currentUser.role,
-    });
-
     setLastSyncTime(new Date());
     if (cpanelRes.success) {
       setIsServerConnected(true);
     }
 
-    const desaLabel = desas.find((d) => d.id === desaId)?.name || desaId;
     return {
       success: true,
       deletedCount: removedIds.length,

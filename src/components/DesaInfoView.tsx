@@ -24,7 +24,6 @@ import {
   Info,
   Layers,
   Briefcase,
-  Cloud,
   RefreshCw,
   Eye,
 } from 'lucide-react';
@@ -41,7 +40,6 @@ export const DesaInfoView: React.FC = () => {
     setSelectedDesaFilter,
     kecamatanProfile,
     updateKecamatanProfile,
-    saveAllToCloudFirebase,
     saveMasterToSourceCode,
   } = useApp();
 
@@ -74,17 +72,6 @@ export const DesaInfoView: React.FC = () => {
   };
 
   const [isSavingMaster, setIsSavingMaster] = useState(false);
-
-  const handleManualSyncMaster = async () => {
-    if (isInspektorat) return;
-    setIsSavingMaster(true);
-    const res = await saveAllToCloudFirebase();
-    setIsSavingMaster(false);
-    setSaveSuccessMessage(res.message);
-    setTimeout(() => {
-      setSaveSuccessMessage(null);
-    }, 7000);
-  };
 
   const handleSaveCamat = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -282,19 +269,6 @@ export const DesaInfoView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!isInspektorat && (
-            <button
-              type="button"
-              onClick={handleManualSyncMaster}
-              disabled={isSavingMaster}
-              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-amber-300 border border-amber-500/40 font-semibold text-xs transition-all shadow cursor-pointer disabled:opacity-50"
-              title="Simpan seluruh data saat ini ke Google Cloud Firebase agar permanen dan tersinkronisasi lintas perangkat"
-            >
-              <Cloud className={`w-3.5 h-3.5 ${isSavingMaster ? 'animate-spin text-amber-300' : 'text-amber-400'}`} />
-              <span>{isSavingMaster ? 'Menyimpan...' : 'Simpan Semua ke Firebase'}</span>
-            </button>
-          )}
-
           {activeSubTab === 'camat' ? (
             <button
               onClick={handleDownloadRekapPDF}
@@ -314,16 +288,6 @@ export const DesaInfoView: React.FC = () => {
               <span>{isGeneratingPDF ? 'Membuat PDF...' : 'Cetak PDF Sekarang'}</span>
             </button>
           )}
-        </div>
-      </div>
-
-      {/* Info Banner Firebase Cloud Persistence */}
-      <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-emerald-200 text-xs">
-        <div className="flex items-center gap-2.5">
-          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>
-            <strong>Basis Data cPanel Aktif:</strong> Perubahan data Kepala Desa, NIP, Petugas Aset, Camat, dan Inventaris disimpan langsung dan permanen ke Hosting cPanel Sirombu. Data bebas dari batasan kuota harian.
-          </span>
         </div>
       </div>
 

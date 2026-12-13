@@ -758,6 +758,44 @@ async function startServer() {
     }
   });
 
+  const isAsetVerifiedOnServer = (
+    aset: any,
+    verifikasiList: any[] = [],
+    pengesahanList: any[] = []
+  ): boolean => {
+    if (!aset || aset.status === 'terhapus') return false;
+    const sv = aset.statusVerifikasi;
+    if (sv === 'perlu_perbaikan' || sv === 'sedang_diproses' || sv === 'belum_diverifikasi') {
+      return false;
+    }
+    if (sv === 'sudah_diverifikasi') {
+      return true;
+    }
+    const hasPendingVerif = (verifikasiList || []).some(
+      (v: any) => v && v.asetId === aset.id && v.status === 'menunggu_verifikasi'
+    );
+    if (hasPendingVerif || aset.status === 'mutasi_diajukan' || aset.status === 'terhapus_diajukan') {
+      return false;
+    }
+    const hasApprovedVerif = (verifikasiList || []).some(
+      (v: any) => v && v.asetId === aset.id && v.status === 'disetujui'
+    );
+    if (hasApprovedVerif) {
+      return true;
+    }
+    const isPengesahanDisetujui = (pengesahanList || []).some(
+      (p: any) =>
+        p &&
+        p.desaId === aset.desaId &&
+        Number(p.tahun) === Number(aset.tahunPerolehan) &&
+        p.status === 'disetujui'
+    );
+    if (isPengesahanDisetujui) {
+      return true;
+    }
+    return true;
+  };
+
   // Proxy endpoint khusus Super Admin untuk mengosongkan seluruh aset dalam 1 desa sekaligus
   app.post('/api/cpanel/delete_desa_asets', async (req, res) => {
     try {
@@ -771,14 +809,28 @@ async function startServer() {
         return res.status(400).json({ error: 'ID desa tidak boleh kosong' });
       }
 
+      const targetAsets = (dbState.asets || []).filter((a) => a && a.desaId === desaId);
+      const verifiedAsets = targetAsets.filter((a) =>
+        isAsetVerifiedOnServer(a, dbState.verifikasiList || [], dbState.pengesahanList || [])
+      );
+      if (verifiedAsets.length > 0) {
+        return res.status(409).json({
+          success: false,
+          rejectedByVerification: true,
+          verifiedCount: verifiedAsets.length,
+          error: `Penghapusan ditolak! Terdapat ${verifiedAsets.length} aset pada desa ini yang sudah diverifikasi/disahkan. Batalkan pengesahan seluruh aset tersebut terlebih dahulu sebelum mengosongkan data desa.`,
+        });
+      }
+
       if (!dbState.deletedIds) dbState.deletedIds = [];
       const removedIds: string[] = [];
-      dbState.asets = dbState.asets.filter((a) => {
+      const nextDeletedIds = [...dbState.deletedIds];
+      const nextAsets = dbState.asets.filter((a) => {
         if (a && a.desaId === desaId) {
           if (a.id) {
             removedIds.push(a.id);
-            if (!dbState.deletedIds!.includes(a.id)) {
-              dbState.deletedIds!.push(a.id);
+            if (!nextDeletedIds.includes(a.id)) {
+              nextDeletedIds.push(a.id);
             }
           }
           return false;
@@ -786,15 +838,14 @@ async function startServer() {
         return true;
       });
 
-      if (clearVerifikasi) {
-        dbState.verifikasiList = (dbState.verifikasiList || []).filter(
-          (v: any) => v && v.desaId !== desaId && v.asetSnapshot?.desaId !== desaId
-        );
-        dbState.pengesahanList = (dbState.pengesahanList || []).filter(
-          (p: any) => p && p.desaId !== desaId
-        );
-      }
-      saveDatabase(dbState);
+      const nextVerifikasiList = clearVerifikasi
+        ? (dbState.verifikasiList || []).filter(
+            (v: any) => v && v.desaId !== desaId && v.asetSnapshot?.desaId !== desaId
+          )
+        : dbState.verifikasiList;
+      const nextPengesahanList = clearVerifikasi
+        ? (dbState.pengesahanList || []).filter((p: any) => p && p.desaId !== desaId)
+        : dbState.pengesahanList;
 
       let cpanelSynced = false;
       try {
@@ -810,12 +861,23 @@ async function startServer() {
           parsed = JSON.parse(cpRes.body || '{}');
         } catch {}
 
+        if (cpRes.statusCode === 409 || parsed?.code === 'VERIFIED_ASSETS_EXIST') {
+          return res.status(409).json({
+            success: false,
+            rejectedByVerification: true,
+            verifiedCount: parsed?.verifiedCount || 1,
+            error:
+              parsed?.message ||
+              'Penghapusan ditolak! Server cPanel mendeteksi masih ada aset yang sudah diverifikasi/disahkan. Batalkan pengesahan terlebih dahulu.',
+          });
+        }
+
         if (cpRes.statusCode === 200 && parsed?.status === 'success') {
           cpanelSynced = true;
         } else if (cpRes.statusCode === 404) {
           // Kompatibel jika cpanel-api.php lama masih aktif di hosting
-          if (dbState.asets.length > 0) {
-            const sample = dbState.asets.slice(0, 5).map((a: any) => {
+          if (nextAsets.length > 0) {
+            const sample = nextAsets.slice(0, 5).map((a: any) => {
               const copy = { ...a };
               if (Array.isArray(copy.fotoAset)) {
                 copy.fotoAset = copy.fotoAset.filter((f: string) => typeof f === 'string' && !f.startsWith('data:'));
@@ -826,12 +888,12 @@ async function startServer() {
               return copy;
             });
             const fallbackPayload: any = {
-              deletedIds: dbState.deletedIds,
+              deletedIds: nextDeletedIds,
               asets: sample,
             };
             if (clearVerifikasi) {
-              fallbackPayload.verifikasiList = dbState.verifikasiList;
-              fallbackPayload.pengesahanList = dbState.pengesahanList;
+              fallbackPayload.verifikasiList = nextVerifikasiList;
+              fallbackPayload.pengesahanList = nextPengesahanList;
             }
             const upRes = await callCpanelHttp(
               '/cpanel-api.php?action=upload_all',
@@ -851,6 +913,12 @@ async function startServer() {
       } catch (e: any) {
         console.warn('[cPanel Proxy delete_desa_asets error]:', e.message);
       }
+
+      dbState.asets = nextAsets;
+      dbState.deletedIds = nextDeletedIds;
+      dbState.verifikasiList = nextVerifikasiList;
+      dbState.pengesahanList = nextPengesahanList;
+      saveDatabase(dbState);
 
       return res.json({
         success: true,

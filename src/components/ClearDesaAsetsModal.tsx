@@ -89,6 +89,7 @@ export const ClearDesaAsetsModal: React.FC<ClearDesaAsetsModalProps> = ({
   }
 
   const activeStat = desaStats.find((s) => s.desa.id === selectedDesaId) || null;
+  const hasVerifiedAssets = Boolean(activeStat && activeStat.verifiedCount > 0);
   const hasAnyTargetData = Boolean(
     activeStat &&
       (activeStat.totalCount > 0 ||
@@ -99,6 +100,14 @@ export const ClearDesaAsetsModal: React.FC<ClearDesaAsetsModalProps> = ({
   const handleExecute = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDesaId || !isConfirmed || isProcessing || !hasAnyTargetData) return;
+
+    if (hasVerifiedAssets) {
+      setResultFeedback({
+        type: 'error',
+        text: `Penghapusan ditolak! Terdapat ${activeStat?.verifiedCount || 0} aset di ${activeStat?.desa.name || 'desa ini'} yang sudah diverifikasi/disahkan. Batalkan pengesahan seluruh aset tersebut terlebih dahulu sebelum mengosongkan data desa.`,
+      });
+      return;
+    }
 
     setIsProcessing(true);
     setResultFeedback(null);
@@ -148,7 +157,7 @@ export const ClearDesaAsetsModal: React.FC<ClearDesaAsetsModalProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Menghapus dan mengosongkan seluruh data aset dalam 1 desa terpilih sekaligus.
+              Menghapus dan mengosongkan seluruh data aset dalam 1 desa terpilih jika seluruh asetnya belum diverifikasi/disahkan.
             </p>
           </div>
         </div>
@@ -174,6 +183,7 @@ export const ClearDesaAsetsModal: React.FC<ClearDesaAsetsModalProps> = ({
                 <option key={item.desa.id} value={item.desa.id}>
                   {item.desa.name} — {item.totalCount} Aset
                   {item.totalCount > 0 ? ` (${formatRupiah(item.totalNilai)})` : ' (Kosong)'}
+                  {item.verifiedCount > 0 ? ` • ${item.verifiedCount} Terverifikasi` : ''}
                 </option>
               ))}
             </select>
@@ -202,8 +212,12 @@ export const ClearDesaAsetsModal: React.FC<ClearDesaAsetsModalProps> = ({
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-slate-400">Aset Sudah Diverifikasi / Terkunci:</span>
-                <span className="font-bold font-mono text-amber-300">
+                <span className="text-slate-400">Aset Sudah Diverifikasi / Disahkan:</span>
+                <span
+                  className={`font-bold font-mono ${
+                    activeStat.verifiedCount > 0 ? 'text-amber-300' : 'text-emerald-400'
+                  }`}
+                >
                   {activeStat.verifiedCount} Item
                 </span>
               </div>
@@ -222,50 +236,65 @@ export const ClearDesaAsetsModal: React.FC<ClearDesaAsetsModalProps> = ({
             </div>
           )}
 
-          {/* Opsi bersihkan mutasi & pengesahan */}
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-900/60 border border-slate-800 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={clearVerifikasi}
-              disabled={isProcessing}
-              onChange={(e) => setClearVerifikasi(e.target.checked)}
-              className="mt-0.5 w-4 h-4 rounded border-slate-600 text-red-600 focus:ring-red-500 bg-slate-800"
-            />
-            <span className="text-xs text-slate-300 leading-relaxed">
-              Kosongkan juga riwayat permohonan mutasi, penghapusan, dan pengesahan laporan tahunan milik desa ini agar desa dapat memulai input ulang dari nol.
-            </span>
-          </label>
-
-          {/* Peringatan keras */}
-          <div className="p-3.5 rounded-xl bg-red-950/50 border border-red-500/40 text-red-200 text-xs flex items-start gap-2.5 leading-relaxed">
-            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <div>
-              <strong className="text-red-100 block mb-0.5">Peringatan Penghapusan Permanen</strong>
-              Seluruh aset desa terpilih (termasuk aset yang sudah diverifikasi/disahkan serta berkas fotonya) akan dihapus permanen dari perangkat ini dan server cPanel. Data 24 desa lainnya tetap aman dan tidak tersentuh.
-            </div>
-          </div>
-
-          {/* Input Konfirmasi */}
-          {hasAnyTargetData ? (
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Ketik <span className="font-mono font-black text-red-400">KOSONGKAN</span> untuk mengonfirmasi:
-              </label>
-              <input
-                type="text"
-                value={confirmText}
-                disabled={isProcessing}
-                onChange={(e) => setConfirmText(e.target.value)}
-                placeholder="Ketik KOSONGKAN di sini..."
-                autoComplete="off"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-red-500/40 focus:border-red-400 focus:outline-none text-sm font-mono text-white placeholder:text-slate-600"
-              />
+          {/* Blokir jika masih ada aset terverifikasi / disahkan */}
+          {hasVerifiedAssets ? (
+            <div className="p-3.5 rounded-xl bg-amber-950/60 border border-amber-500/50 text-amber-100 text-xs flex items-start gap-2.5 leading-relaxed">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <strong className="text-amber-300 block mb-0.5">
+                  Penghapusan Ditolak — Terdapat {activeStat?.verifiedCount} Aset Sudah Diverifikasi/Disahkan
+                </strong>
+                Super Admin baru dapat mengosongkan data aset desa ini jika seluruh data asetnya belum diverifikasi/disahkan. Silakan batalkan pengesahan seluruh aset tersebut terlebih dahulu melalui menu Data Aset atau Verifikasi Aset.
+              </div>
             </div>
           ) : (
-            <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Data aset dan riwayat untuk desa ini sudah kosong (0 aset).</span>
-            </div>
+            <>
+              {/* Opsi bersihkan mutasi & pengesahan */}
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-900/60 border border-slate-800 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={clearVerifikasi}
+                  disabled={isProcessing}
+                  onChange={(e) => setClearVerifikasi(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-600 text-red-600 focus:ring-red-500 bg-slate-800"
+                />
+                <span className="text-xs text-slate-300 leading-relaxed">
+                  Kosongkan juga riwayat permohonan mutasi, penghapusan, dan pengesahan laporan tahunan milik desa ini agar desa dapat memulai input ulang dari nol.
+                </span>
+              </label>
+
+              {/* Peringatan keras */}
+              <div className="p-3.5 rounded-xl bg-red-950/50 border border-red-500/40 text-red-200 text-xs flex items-start gap-2.5 leading-relaxed">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-red-100 block mb-0.5">Peringatan Penghapusan Permanen</strong>
+                  Seluruh aset desa terpilih yang belum diverifikasi beserta berkas fotonya akan dihapus permanen dari perangkat ini dan server cPanel. Data 24 desa lainnya tetap aman dan tidak tersentuh.
+                </div>
+              </div>
+
+              {/* Input Konfirmasi */}
+              {hasAnyTargetData ? (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Ketik <span className="font-mono font-black text-red-400">KOSONGKAN</span> untuk mengonfirmasi:
+                  </label>
+                  <input
+                    type="text"
+                    value={confirmText}
+                    disabled={isProcessing}
+                    onChange={(e) => setConfirmText(e.target.value)}
+                    placeholder="Ketik KOSONGKAN di sini..."
+                    autoComplete="off"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-red-500/40 focus:border-red-400 focus:outline-none text-sm font-mono text-white placeholder:text-slate-600"
+                  />
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Data aset dan riwayat untuk desa ini sudah kosong (0 aset).</span>
+                </div>
+              )}
+            </>
           )}
 
           {/* Feedback */}
@@ -298,7 +327,7 @@ export const ClearDesaAsetsModal: React.FC<ClearDesaAsetsModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={!hasAnyTargetData || !isConfirmed || isProcessing}
+              disabled={!hasAnyTargetData || hasVerifiedAssets || !isConfirmed || isProcessing}
               className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-red-600/30 disabled:shadow-none transition-all cursor-pointer disabled:cursor-not-allowed"
             >
               {isProcessing ? (
