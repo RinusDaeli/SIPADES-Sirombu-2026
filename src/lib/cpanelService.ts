@@ -1,4 +1,4 @@
-import { Aset, Desa, KecamatanProfile, PengesahanLaporan, PermohonanVerifikasi, User } from '../types';
+import { Aset, Desa, KecamatanProfile, PengesahanLaporan, PermohonanVerifikasi, SystemAnnouncement, User } from '../types';
 
 export const STORAGE_KEY_CPANEL_ENDPOINT = 'SIPADES_CPANEL_ENDPOINT';
 
@@ -23,6 +23,9 @@ export interface CpanelDatabase {
   verifikasiList?: PermohonanVerifikasi[];
   pengesahanList?: PengesahanLaporan[];
   kecamatanProfile?: KecamatanProfile;
+  announcements?: SystemAnnouncement[];
+  deletedAnnouncementIds?: string[];
+  announcementUpdatedAt?: string;
   deletedIds?: string[];
   updatedAt?: string;
 }
@@ -62,6 +65,8 @@ export async function pingCpanel(customUrl?: string): Promise<{
   activeAset?: number;
   deletedCount?: number;
   pendingVerifikasi?: number;
+  announcementCount?: number;
+  announcementUpdatedAt?: string;
   updatedAt?: string;
 }> {
   const targetEndpoint = (customUrl && customUrl.trim()) || getCpanelEndpoint();
@@ -87,6 +92,8 @@ export async function pingCpanel(customUrl?: string): Promise<{
             activeAset: pData.activeAset ?? pData.totalAset ?? 0,
             deletedCount: pData.deletedCount ?? 0,
             pendingVerifikasi: pData.pendingVerifikasi,
+            announcementCount: pData.announcementCount,
+            announcementUpdatedAt: pData.announcementUpdatedAt,
             updatedAt: pData.updatedAt,
           };
         }
@@ -111,6 +118,8 @@ export async function pingCpanel(customUrl?: string): Promise<{
       activeAset: data.activeAset ?? data.totalAset ?? 0,
       deletedCount: data.deletedCount ?? 0,
       pendingVerifikasi: data.pendingVerifikasi,
+      announcementCount: data.announcementCount,
+      announcementUpdatedAt: data.announcementUpdatedAt,
       updatedAt: data.updatedAt,
     };
   } catch (err: any) {
@@ -143,7 +152,8 @@ export async function fetchCpanelData(light: boolean = false, force: boolean = f
           Array.isArray(data.asets) &&
           (data.asets.length > 0 ||
             (Array.isArray(data.deletedIds) && data.deletedIds.length > 0) ||
-            (Array.isArray(data.desas) && data.desas.length > 0))
+            (Array.isArray(data.desas) && data.desas.length > 0) ||
+            (Array.isArray(data.announcements) && data.announcements.length > 0))
         ) {
           return data as CpanelDatabase;
         }
@@ -163,7 +173,8 @@ export async function fetchCpanelData(light: boolean = false, force: boolean = f
         Array.isArray(data.asets) &&
         (data.asets.length > 0 ||
           (Array.isArray(data.deletedIds) && data.deletedIds.length > 0) ||
-          (Array.isArray(data.desas) && data.desas.length > 0))
+          (Array.isArray(data.desas) && data.desas.length > 0) ||
+          (Array.isArray(data.announcements) && data.announcements.length > 0))
       ) {
         return data as CpanelDatabase;
       }
@@ -671,6 +682,129 @@ export async function saveUsersToCpanel(users: User[]): Promise<boolean> {
   return res.success;
 }
 
+export async function updateUserPasswordOnCpanel(
+  userId: string,
+  oldPassword: string,
+  newPassword: string,
+  fallbackUser: User,
+  allUsersFallback?: User[]
+): Promise<{ success: boolean; message?: string }> {
+  const isProd = typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
+  if (isProd) {
+    try {
+      const ep = getCpanelEndpoint();
+      const res = await fetch(`${ep}?action=update_user_password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, oldPassword, newPassword, fallbackUser }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.status === 'success') {
+        return { success: true, message: data.message };
+      }
+      if ((res.status === 404 || data?.code === 'USER_NOT_FOUND') && Array.isArray(allUsersFallback)) {
+        const fb = await saveUsersToCpanel(allUsersFallback);
+        if (fb) {
+          return { success: true, message: 'Kata sandi berhasil disinkronkan ke cPanel' };
+        }
+      }
+      if (res.status === 403 && data?.message) {
+        return { success: false, message: data.message };
+      }
+    } catch (err) {
+      console.warn('[cPanel Service] Prod update_user_password notice:', err);
+    }
+  }
+
+  try {
+    const proxyRes = await fetch('/api/users/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, oldPassword, newPassword }),
+    });
+    const data = await proxyRes.json().catch(() => null);
+    if (proxyRes.ok && data?.success) {
+      if (data.cpanelSynced) {
+        return { success: true, message: 'Kata sandi berhasil diperbarui dan tersinkron ke server & cPanel' };
+      }
+      if (Array.isArray(allUsersFallback)) {
+        const fb = await saveUsersToCpanel(allUsersFallback);
+        return { success: fb, message: fb ? 'Kata sandi berhasil disinkronkan ke cPanel' : undefined };
+      }
+      return { success: true };
+    }
+    if (proxyRes.status === 403 && data?.error) {
+      return { success: false, message: data.error };
+    }
+  } catch (err) {
+    console.warn('[cPanel Service] Proxy change-password notice:', err);
+  }
+
+  if (Array.isArray(allUsersFallback)) {
+    const fb = await saveUsersToCpanel(allUsersFallback);
+    if (fb) return { success: true };
+  }
+  return { success: false };
+}
+
+export async function updateUserPhotoOnCpanel(
+  userId: string,
+  fotoPetugas: string,
+  fallbackUser: User,
+  allUsersFallback?: User[]
+): Promise<{ success: boolean; user?: User; message?: string }> {
+  const isProd = typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
+  if (isProd) {
+    try {
+      const ep = getCpanelEndpoint();
+      const res = await fetch(`${ep}?action=update_user_photo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, fotoPetugas, fallbackUser }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.status === 'success') {
+        return { success: true, user: data.user, message: data.message };
+      }
+      if ((res.status === 404 || data?.code === 'USER_NOT_FOUND') && Array.isArray(allUsersFallback)) {
+        const fb = await saveUsersToCpanel(allUsersFallback);
+        if (fb) {
+          return { success: true, message: 'Foto petugas berhasil disinkronkan ke cPanel' };
+        }
+      }
+    } catch (err) {
+      console.warn('[cPanel Service] Prod update_user_photo notice:', err);
+    }
+  }
+
+  try {
+    const proxyRes = await fetch('/api/users/update-photo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, fotoPetugas }),
+    });
+    const data = await proxyRes.json().catch(() => null);
+    if (proxyRes.ok && data?.success) {
+      if (data.cpanelSynced) {
+        return { success: true, user: data.user, message: 'Foto petugas berhasil disimpan ke server & cPanel' };
+      }
+      if (Array.isArray(allUsersFallback)) {
+        const fb = await saveUsersToCpanel(allUsersFallback);
+        return { success: fb, user: data.user, message: fb ? 'Foto petugas berhasil disinkronkan ke cPanel' : undefined };
+      }
+      return { success: true, user: data.user };
+    }
+  } catch (err) {
+    console.warn('[cPanel Service] Proxy update-photo notice:', err);
+  }
+
+  if (Array.isArray(allUsersFallback)) {
+    const fb = await saveUsersToCpanel(allUsersFallback);
+    if (fb) return { success: true };
+  }
+  return { success: false };
+}
+
 export async function saveVerifikasiToCpanel(verifikasiList: PermohonanVerifikasi[]): Promise<boolean> {
   const res = await saveAllToCpanel({ verifikasiList });
   return res.success;
@@ -684,4 +818,114 @@ export async function savePengesahanToCpanel(pengesahanList: PengesahanLaporan[]
 export async function saveKecamatanToCpanel(kecamatanProfile: KecamatanProfile): Promise<boolean> {
   const res = await saveAllToCpanel({ kecamatanProfile });
   return res.success;
+}
+
+export async function saveAnnouncementToCpanel(
+  announcement: SystemAnnouncement,
+  allAnnouncements?: SystemAnnouncement[]
+): Promise<{ success: boolean; announcements?: SystemAnnouncement[]; message?: string }> {
+  const isProd = typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
+  if (isProd) {
+    try {
+      const ep = getCpanelEndpoint();
+      const res = await fetch(`${ep}?action=save_announcement`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(announcement),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.status === 'success') {
+        return {
+          success: true,
+          announcements: Array.isArray(data.announcements) ? data.announcements : undefined,
+          message: data.message,
+        };
+      }
+      if (res.status === 404 && Array.isArray(allAnnouncements)) {
+        const fb = await saveAllToCpanel({ announcements: allAnnouncements });
+        if (fb.success) {
+          return { success: true, announcements: allAnnouncements, message: fb.message };
+        }
+      }
+    } catch (err) {
+      console.warn('[cPanel Service] Direct save_announcement notice:', err);
+    }
+  }
+
+  try {
+    const proxyRes = await fetch('/api/announcements/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(announcement),
+    });
+    const data = await proxyRes.json().catch(() => null);
+    if (proxyRes.ok && data?.success) {
+      return {
+        success: Boolean(data.cpanelSynced ?? true),
+        announcements: Array.isArray(data.announcements) ? data.announcements : undefined,
+        message: data.message,
+      };
+    }
+  } catch (err) {
+    console.warn('[cPanel Service] Proxy save_announcement notice:', err);
+  }
+
+  return { success: false, message: 'Gagal menyinkronkan pesan siaran ke server.' };
+}
+
+export async function deleteAnnouncementFromCpanel(
+  id: string,
+  remainingAnnouncements?: SystemAnnouncement[],
+  deletedAnnouncementIds?: string[]
+): Promise<{ success: boolean; announcements?: SystemAnnouncement[]; message?: string }> {
+  const isProd = typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
+  if (isProd) {
+    try {
+      const ep = getCpanelEndpoint();
+      const res = await fetch(`${ep}?action=delete_announcement`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.status === 'success') {
+        return {
+          success: true,
+          announcements: Array.isArray(data.announcements) ? data.announcements : undefined,
+          message: data.message,
+        };
+      }
+      if (res.status === 404) {
+        const fb = await saveAllToCpanel({
+          announcements: remainingAnnouncements || [],
+          deletedAnnouncementIds: deletedAnnouncementIds || [id],
+        });
+        if (fb.success) {
+          return { success: true, announcements: remainingAnnouncements, message: fb.message };
+        }
+      }
+    } catch (err) {
+      console.warn('[cPanel Service] Direct delete_announcement notice:', err);
+    }
+  }
+
+  try {
+    const proxyRes = await fetch('/api/announcements/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    const data = await proxyRes.json().catch(() => null);
+    if (proxyRes.ok && data?.success) {
+      return {
+        success: Boolean(data.cpanelSynced ?? true),
+        announcements: Array.isArray(data.announcements) ? data.announcements : undefined,
+        message: data.message,
+      };
+    }
+  } catch (err) {
+    console.warn('[cPanel Service] Proxy delete_announcement notice:', err);
+  }
+
+  return { success: false, message: 'Gagal mencabut pesan siaran di server.' };
 }

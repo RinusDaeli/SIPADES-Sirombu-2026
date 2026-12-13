@@ -32,49 +32,85 @@ export const BroadcastMessageModal: React.FC<BroadcastMessageModalProps> = ({
   const [priority, setPriority] = useState<'normal' | 'warning' | 'urgent'>('warning');
   const [targetAudience, setTargetAudience] = useState<string>('all');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'compose' | 'history'>('compose');
   const isAdminOrSuper = currentUser?.role === 'super_admin' || currentUser?.role === 'admin_kecamatan';
 
   if (!isOpen || !isAdminOrSuper) return null;
+
+  const getTargetLabel = (audience?: string) => {
+    if (!audience || audience === 'all') return 'Semua Pengguna (25 Desa & Kecamatan)';
+    if (audience === 'desa_all') return 'Seluruh Admin Desa (25 Desa)';
+    if (audience === 'kecamatan') return 'Admin Kecamatan';
+    return `Khusus ${desas.find((d) => d.id === audience)?.name || 'Desa'}`;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdminOrSuper || !message.trim()) return;
 
     setIsSubmitting(true);
+    setSuccessToast(null);
+    setErrorToast(null);
     try {
       const fullTitle = title.trim() || 'Pemberitahuan Penting SIPADES';
-      const targetLabel =
-        targetAudience === 'all'
-          ? 'Semua Pengguna (25 Desa & Kecamatan)'
-          : targetAudience === 'desa_all'
-          ? 'Seluruh Admin Desa (25 Desa)'
-          : targetAudience === 'kecamatan'
-          ? 'Admin Kecamatan'
-          : `Khusus ${desas.find((d) => d.id === targetAudience)?.name || 'Desa'}`;
-
+      const targetLabel = getTargetLabel(targetAudience);
       const finalMessage = `${message.trim()}\n\n[Ditujukan untuk: ${targetLabel}]`;
 
-      await sendAnnouncement(fullTitle, finalMessage, priority);
+      const res = await sendAnnouncement(fullTitle, finalMessage, priority, targetAudience);
 
-      setTitle('');
-      setMessage('');
-      setSuccessToast(`Pesan siaran berhasil dikirimkan ke ${targetLabel}!`);
-      setTimeout(() => setSuccessToast(null), 6000);
-      setActiveTab('history');
+      if (res.success) {
+        setTitle('');
+        setMessage('');
+        if (res.cpanelSynced) {
+          setSuccessToast(`Pesan siaran berhasil dikirim ke server pusat untuk ${targetLabel}!`);
+        } else {
+          setErrorToast(
+            res.message ||
+              'Pesan tersimpan lokal, namun belum tersinkron ke server cPanel. Pastikan koneksi internet & cpanel-api.php aktif.'
+          );
+        }
+        setTimeout(() => {
+          setSuccessToast(null);
+          setErrorToast(null);
+        }, 7000);
+        setActiveTab('history');
+      } else {
+        setErrorToast(res.message || 'Gagal mengirim pesan siaran.');
+      }
     } catch (err: any) {
       console.error('Failed to send announcement:', err);
+      setErrorToast(err?.message || 'Terjadi kesalahan saat mengirim pesan.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleDelete = async (id: string) => {
+    setDeletingId(id);
+    setSuccessToast(null);
+    setErrorToast(null);
     try {
-      await deleteAnnouncement(id);
-    } catch (err) {
+      const res = await deleteAnnouncement(id);
+      if (res.success && res.cpanelSynced) {
+        setSuccessToast('Pesan berhasil ditarik dari server dan dihapus dari layar penerima.');
+      } else {
+        setErrorToast(
+          res.message ||
+            'Pesan dihapus di perangkat ini, namun penarikan di server belum terkonfirmasi.'
+        );
+      }
+      setTimeout(() => {
+        setSuccessToast(null);
+        setErrorToast(null);
+      }, 6000);
+    } catch (err: any) {
       console.error('Failed to delete announcement:', err);
+      setErrorToast(err?.message || 'Gagal menarik pesan siaran.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -141,11 +177,17 @@ export const BroadcastMessageModal: React.FC<BroadcastMessageModalProps> = ({
           </button>
         </div>
 
-        {/* Success Alert Banner */}
+        {/* Success / Error Alert Banners */}
         {successToast && (
           <div className="mx-6 sm:mx-8 mt-4 p-3 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-200 text-xs sm:text-sm flex items-center gap-2.5 animate-in slide-in-from-top-2">
             <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
             <span>{successToast}</span>
+          </div>
+        )}
+        {errorToast && (
+          <div className="mx-6 sm:mx-8 mt-4 p-3 rounded-xl bg-amber-950/80 border border-amber-500/40 text-amber-200 text-xs sm:text-sm flex items-center gap-2.5 animate-in slide-in-from-top-2">
+            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+            <span>{errorToast}</span>
           </div>
         )}
 
@@ -334,6 +376,9 @@ export const BroadcastMessageModal: React.FC<BroadcastMessageModalProps> = ({
                             >
                               {isUrgent ? 'Darurat' : isWarning ? 'Penting' : 'Info'}
                             </span>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950/70 text-emerald-300 border border-emerald-700/40">
+                              {getTargetLabel(ann.targetAudience)}
+                            </span>
                             <h5 className="text-sm font-bold text-white truncate">{ann.title}</h5>
                           </div>
                           <p className="text-xs text-slate-300 whitespace-pre-line line-clamp-2">
@@ -356,12 +401,13 @@ export const BroadcastMessageModal: React.FC<BroadcastMessageModalProps> = ({
 
                         <button
                           type="button"
+                          disabled={deletingId === ann.id}
                           onClick={() => handleDelete(ann.id)}
-                          className="px-3 py-1.5 rounded-lg bg-red-950/40 text-red-400 hover:bg-red-900/60 hover:text-white border border-red-800/40 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                          className="px-3 py-1.5 rounded-lg bg-red-950/40 text-red-400 hover:bg-red-900/60 hover:text-white border border-red-800/40 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-wait"
                           title="Hapus / Cabut pesan siaran ini"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>Cabut Pesan</span>
+                          <span>{deletingId === ann.id ? 'Menarik...' : 'Cabut Pesan'}</span>
                         </button>
                       </div>
                     );

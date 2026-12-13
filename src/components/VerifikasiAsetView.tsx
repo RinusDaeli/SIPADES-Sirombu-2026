@@ -916,6 +916,8 @@ export const VerifikasiAsetView: React.FC = () => {
                                 ? 'text-emerald-400'
                                 : item.kondisi === 'Rusak Ringan'
                                 ? 'text-amber-400'
+                                : item.kondisi === 'Rusak Sedang'
+                                ? 'text-orange-400'
                                 : 'text-rose-400'
                             }
                           >

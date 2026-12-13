@@ -4,6 +4,8 @@ import { NiasBaratLogo } from './NiasBaratLogo';
 import { FirestoreQuotaModal } from './FirestoreQuotaModal';
 import { AnnouncementReaderModal } from './AnnouncementReaderModal';
 import { BroadcastMessageModal } from './BroadcastMessageModal';
+import { ChangePasswordModal } from './ChangePasswordModal';
+import { getPhotoUrl, handlePhotoError } from '../utils/photoUrl';
 import {
   LayoutDashboard,
   Boxes,
@@ -16,6 +18,9 @@ import {
   Bell,
   ShieldCheck,
   Megaphone,
+  KeyRound,
+  Camera,
+  UserRound,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -39,6 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenQRScanner, onClose }) =>
   const [showQuotaModal, setShowQuotaModal] = useState(false);
   const [showAnnounceReader, setShowAnnounceReader] = useState(false);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
 
   // Desa only sees badge for their own pending mutations
   const pendingVerifCount = verifikasiList.filter((v) => {
@@ -242,20 +248,69 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenQRScanner, onClose }) =>
 
 
         {/* Bottom Section - User Info */}
-        <div className="pt-4 border-t border-[#1e4830]">
-          <div className="px-1 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-white truncate">
-                {currentUser?.name || 'Administrator Desa'}
-              </div>
-              <div className="text-[11px] text-emerald-300/70 font-medium capitalize truncate">
-                {currentUser?.role === 'super_admin'
-                  ? 'Super Admin'
-                  : currentUser?.role === 'admin_kecamatan'
-                  ? 'Admin Kecamatan'
-                  : currentUser?.role === 'inspektorat'
-                  ? 'Inspektorat / Pemantau (Hanya Lihat)'
-                  : 'Admin Desa'}
+        <div className="pt-4 border-t border-[#1e4830] space-y-2.5">
+          <div className="px-1 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {/* Template Foto Petugas / Admin (sebelah kiri nama akun) */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (currentUser && currentUser.role !== 'inspektorat') {
+                    setShowPasswordModal(true);
+                  }
+                }}
+                title={
+                  currentUser && currentUser.role !== 'inspektorat'
+                    ? currentUser.fotoPetugas
+                      ? 'Foto Petugas / Admin (Klik untuk ubah foto / kata sandi)'
+                      : 'Klik untuk unggah foto petugas / admin'
+                    : currentUser?.name || 'Petugas'
+                }
+                className={`relative w-11 h-11 rounded-full shrink-0 overflow-hidden flex items-center justify-center transition-all ${
+                  currentUser?.fotoPetugas
+                    ? 'border-2 border-emerald-400/70 bg-emerald-950 shadow-md'
+                    : 'border-2 border-dashed border-emerald-400/60 bg-emerald-950/70 text-emerald-300/80 hover:border-amber-300/80 hover:text-amber-200'
+                } ${currentUser && currentUser.role !== 'inspektorat' ? 'cursor-pointer group' : 'cursor-default'}`}
+              >
+                {currentUser?.fotoPetugas ? (
+                  <>
+                    <img
+                      src={getPhotoUrl(currentUser.fotoPetugas)}
+                      alt={currentUser.name || 'Foto Petugas'}
+                      onError={handlePhotoError}
+                      className="w-full h-full object-cover"
+                    />
+                    {currentUser.role !== 'inspektorat' && (
+                      <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                        <Camera className="w-4 h-4 text-white" />
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex flex-col items-center justify-center leading-none">
+                    <UserRound className="w-4 h-4" />
+                    {currentUser && currentUser.role !== 'inspektorat' && (
+                      <span className="text-[7px] font-bold uppercase tracking-tight mt-0.5 text-emerald-200/80">
+                        Foto
+                      </span>
+                    )}
+                  </div>
+                )}
+              </button>
+
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white truncate">
+                  {currentUser?.name || 'Administrator Desa'}
+                </div>
+                <div className="text-[11px] text-emerald-300/70 font-medium capitalize truncate">
+                  {currentUser?.role === 'super_admin'
+                    ? 'Super Admin'
+                    : currentUser?.role === 'admin_kecamatan'
+                    ? 'Admin Kecamatan'
+                    : currentUser?.role === 'inspektorat'
+                    ? 'Inspektorat / Pemantau (Hanya Lihat)'
+                    : 'Admin Desa'}
+                </div>
               </div>
             </div>
             <button
@@ -268,6 +323,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenQRScanner, onClose }) =>
               <LogOut className="w-4 h-4" />
             </button>
           </div>
+
+          {currentUser && currentUser.role !== 'inspektorat' && (
+            <button
+              type="button"
+              onClick={() => setShowPasswordModal(true)}
+              className="w-full py-2 px-3 rounded-xl bg-emerald-900/50 hover:bg-emerald-800/70 border border-emerald-600/40 text-emerald-100 text-[11px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-amber-300" />
+              <span>Ubah Kata Sandi</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -294,6 +360,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenQRScanner, onClose }) =>
           onClose={() => setShowBroadcastModal(false)}
         />
       )}
+
+      {/* Modal Ubah Kata Sandi Admin Desa */}
+      <ChangePasswordModal
+        isOpen={showPasswordModal}
+        onClose={() => setShowPasswordModal(false)}
+      />
 
     </>
   );

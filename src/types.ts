@@ -10,6 +10,7 @@ export interface User {
   desaName?: string;
   nip?: string;
   phone?: string;
+  fotoPetugas?: string;
   createdAt: string;
 }
 
@@ -43,7 +44,7 @@ export type KlasAset =
 
 export type SumberDana = 'DDS' | 'ADD' | 'PBH' | 'DLL';
 
-export type KondisiAset = 'Baik' | 'Rusak Ringan' | 'Rusak Berat';
+export type KondisiAset = 'Baik' | 'Rusak Ringan' | 'Rusak Sedang' | 'Rusak Berat';
 
 export interface BuktiKepemilikan {
   jenis: string; // e.g. HGB, Sertifikat Hak Pakai, BPKB, IMB/PBG, Kwitansi/BAST, dll.
@@ -52,6 +53,18 @@ export interface BuktiKepemilikan {
 }
 
 export type StatusAset = 'aktif' | 'mutasi_diajukan' | 'terhapus_diajukan' | 'terhapus';
+
+export interface RiwayatPerubahanStatusAset {
+  id: string;
+  tanggalPerubahan: string;
+  kondisiSebelumnya: KondisiAset;
+  kondisiBaru: KondisiAset;
+  nomorKeputusanKades: string; // Wajib: Nomor Keputusan Kepala Desa
+  fotoKeputusanMusdes: string; // Wajib: Foto Keputusan Rapat Musyawarah Desa tentang perubahan aset desa
+  fotoTerkiniAset?: string; // Wajib: Foto terkini kondisi fisik aset desa
+  catatan?: string;
+  diubahOleh: string;
+}
 
 export interface Aset {
   id: string;
@@ -74,6 +87,7 @@ export interface Aset {
   keterangan: string;
   fotoAset?: string[]; // Foto fisik aset
   fotoBast?: string; // Foto BAST Aset kepada pengguna / Berita Acara Serah Terima
+  riwayatPerubahanStatus?: RiwayatPerubahanStatusAset[]; // Riwayat perubahan kondisi/status setelah aset disahkan
   status: StatusAset;
   statusVerifikasi?: 'sudah_diverifikasi' | 'sedang_diproses' | 'belum_diverifikasi' | 'perlu_perbaikan';
   diverifikasiOleh?: string;
@@ -140,5 +154,6 @@ export interface SystemAnnouncement {
   createdAt: string;
   priority: 'normal' | 'urgent' | 'warning';
   active: boolean;
+  targetAudience?: string; // 'all' | 'desa_all' | 'kecamatan' | desaId
 }
 

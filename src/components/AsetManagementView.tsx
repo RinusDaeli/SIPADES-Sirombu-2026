@@ -68,6 +68,7 @@ import {
   RotateCcw,
   Lock,
   Unlock,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 export const AsetManagementView: React.FC = () => {
@@ -81,6 +82,7 @@ export const AsetManagementView: React.FC = () => {
     addAset,
     addAsetBatch,
     updateAset,
+    ubahStatusAsetDisahkan,
     deleteAset,
     ajukanMutasi,
     ajukanPenghapusan,
@@ -90,7 +92,7 @@ export const AsetManagementView: React.FC = () => {
     pendingSyncCount,
     refreshServerData,
     firestoreQuotaStatus,
-    announcements,
+    visibleAnnouncements,
     unreadAnnouncementCount,
     verifikasiAset,
     verifikasiSemuaAsetPending,
@@ -331,6 +333,117 @@ export const AsetManagementView: React.FC = () => {
     nomorSuratDesa: '',
     dokumenPendukung: '',
   });
+
+  // Perubahan Status Aset Setelah Disahkan (Wajib No. Kep. Kades + Foto Keputusan Rapat Musdes + Foto Terkini Aset)
+  const [statusChangeTarget, setStatusChangeTarget] = useState<Aset | null>(null);
+  const [statusChangeForm, setStatusChangeForm] = useState<{
+    kondisiBaru: KondisiAset;
+    nomorKeputusanKades: string;
+    fotoKeputusanMusdes: string;
+    fotoTerkiniAset: string;
+    catatan: string;
+  }>({
+    kondisiBaru: 'Rusak Ringan',
+    nomorKeputusanKades: '',
+    fotoKeputusanMusdes: '',
+    fotoTerkiniAset: '',
+    catatan: '',
+  });
+  const [uploadingMusdesFoto, setUploadingMusdesFoto] = useState(false);
+  const [uploadingTerkiniFoto, setUploadingTerkiniFoto] = useState(false);
+  const [statusChangeError, setStatusChangeError] = useState('');
+  const [isSubmittingStatusChange, setIsSubmittingStatusChange] = useState(false);
+
+  const handleOpenStatusChange = (item: Aset) => {
+    if (isInspektorat) return;
+    if (!isAsetLockedByVerification(item, verifikasiList, pengesahanList)) {
+      showToast('Fitur Perubahan Status Khusus Aset yang Sudah Disahkan. Untuk aset belum disahkan, gunakan tombol Edit Data.');
+      return;
+    }
+    const defaultNext: KondisiAset = item.kondisi === 'Baik' ? 'Rusak Ringan' : item.kondisi === 'Rusak Ringan' ? 'Rusak Sedang' : 'Baik';
+    setStatusChangeTarget(item);
+    setStatusChangeForm({
+      kondisiBaru: defaultNext,
+      nomorKeputusanKades: '',
+      fotoKeputusanMusdes: '',
+      fotoTerkiniAset: '',
+      catatan: '',
+    });
+    setStatusChangeError('');
+  };
+
+  const handleMusdesFotoUpload = async (file: File) => {
+    try {
+      setUploadingMusdesFoto(true);
+      setStatusChangeError('');
+      const compressed = await fileToCompressedDataUrl(file);
+      setStatusChangeForm((prev) => ({ ...prev, fotoKeputusanMusdes: compressed }));
+    } catch (err) {
+      console.error(err);
+      setStatusChangeError('Gagal memproses file foto Musdes. Silakan pilih file gambar JPG/PNG yang valid.');
+    } finally {
+      setUploadingMusdesFoto(false);
+    }
+  };
+
+  const handleTerkiniFotoUpload = async (file: File) => {
+    try {
+      setUploadingTerkiniFoto(true);
+      setStatusChangeError('');
+      const compressed = await fileToCompressedDataUrl(file);
+      setStatusChangeForm((prev) => ({ ...prev, fotoTerkiniAset: compressed }));
+    } catch (err) {
+      console.error(err);
+      setStatusChangeError('Gagal memproses file foto terkini aset. Silakan pilih file gambar JPG/PNG yang valid.');
+    } finally {
+      setUploadingTerkiniFoto(false);
+    }
+  };
+
+  const handleSaveStatusChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isInspektorat || !statusChangeTarget) return;
+
+    const nomor = statusChangeForm.nomorKeputusanKades.trim();
+    const foto = statusChangeForm.fotoKeputusanMusdes.trim();
+    const fotoTerkini = statusChangeForm.fotoTerkiniAset.trim();
+    if (statusChangeForm.kondisiBaru === statusChangeTarget.kondisi) {
+      setStatusChangeError(`Kondisi aset saat ini sudah "${statusChangeTarget.kondisi}". Pilih kondisi baru yang berbeda.`);
+      return;
+    }
+    if (!nomor) {
+      setStatusChangeError('Wajib mengisi Nomor Keputusan Kepala Desa.');
+      return;
+    }
+    if (!foto) {
+      setStatusChangeError('Wajib mengunggah Foto Keputusan Rapat Musyawarah Desa tentang perubahan aset desa.');
+      return;
+    }
+    if (!fotoTerkini) {
+      setStatusChangeError('Wajib mengunggah Foto Terkini Aset sebagai bukti kondisi fisik aset terbaru.');
+      return;
+    }
+
+    setIsSubmittingStatusChange(true);
+    setStatusChangeError('');
+    try {
+      const res = await ubahStatusAsetDisahkan(statusChangeTarget.id, {
+        kondisiBaru: statusChangeForm.kondisiBaru,
+        nomorKeputusanKades: nomor,
+        fotoKeputusanMusdes: foto,
+        fotoTerkiniAset: fotoTerkini,
+        catatan: statusChangeForm.catatan,
+      });
+      if (!res.success) {
+        setStatusChangeError(res.message);
+        return;
+      }
+      setStatusChangeTarget(null);
+      showToast(res.message);
+    } finally {
+      setIsSubmittingStatusChange(false);
+    }
+  };
 
   // Filtered dataset
   const filteredList = useMemo(() => {
@@ -982,7 +1095,7 @@ export const AsetManagementView: React.FC = () => {
           )}
 
           {/* Tombol Lonceng Pesan Berkedip (Isi pesan tersembunyi sampai diklik) */}
-          {announcements.length > 0 && (
+          {visibleAnnouncements.length > 0 && (
             <button
               type="button"
               onClick={() => setShowAnnounceModal(true)}
@@ -1242,9 +1355,9 @@ export const AsetManagementView: React.FC = () => {
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-slate-400">Kondisi:</span>
-              {['all', 'Baik', 'Rusak Ringan', 'Rusak Berat'].map((k) => (
+              {['all', 'Baik', 'Rusak Ringan', 'Rusak Sedang', 'Rusak Berat'].map((k) => (
                 <button
                   key={k}
                   onClick={() => setFilterKondisi(k)}
@@ -1477,11 +1590,21 @@ export const AsetManagementView: React.FC = () => {
                                     ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
                                     : item.kondisi === 'Rusak Ringan'
                                     ? 'bg-amber-950/80 border-amber-500/40 text-amber-300'
+                                    : item.kondisi === 'Rusak Sedang'
+                                    ? 'bg-orange-950/80 border-orange-500/40 text-orange-300'
                                     : 'bg-red-950/80 border-red-500/40 text-red-300'
                                 }`}
                               >
                                 {item.kondisi}
                               </span>
+                              {item.riwayatPerubahanStatus && item.riwayatPerubahanStatus.length > 0 && (
+                                <span
+                                  className="px-1 rounded text-[8px] font-bold bg-orange-950/70 border border-orange-500/40 text-orange-300"
+                                  title={`Perubahan status (${item.riwayatPerubahanStatus.length}x) — Kep. Kades No. ${item.riwayatPerubahanStatus[0].nomorKeputusanKades}`}
+                                >
+                                  Kep. Kades
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="py-2 px-2 text-center min-w-[130px]">
@@ -1577,6 +1700,19 @@ export const AsetManagementView: React.FC = () => {
                                       <Edit2 className="w-3.5 h-3.5" />
                                     )}
                                   </button>
+
+                                  {/* Perubahan Status Aset Setelah Disahkan (Wajib No. Kep. Kades & Foto Rapat Musdes) */}
+                                  {isVerifiedLocked && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenStatusChange(item)}
+                                      disabled={isMutasiDiajukan || isHapusDiajukan}
+                                      className="p-1 rounded-md bg-orange-950/70 hover:bg-orange-800 border border-orange-500/40 text-orange-300 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                                      title="Perubahan Status / Kondisi Aset Disahkan (Wajib No. Kep. Kades, Foto Rapat Musdes & Foto Terkini Aset)"
+                                    >
+                                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
 
                                   {/* Mutasi button */}
                                   <button
@@ -1860,11 +1996,21 @@ export const AsetManagementView: React.FC = () => {
                                               ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
                                               : item.kondisi === 'Rusak Ringan'
                                               ? 'bg-amber-950/80 border-amber-500/40 text-amber-300'
+                                              : item.kondisi === 'Rusak Sedang'
+                                              ? 'bg-orange-950/80 border-orange-500/40 text-orange-300'
                                               : 'bg-red-950/80 border-red-500/40 text-red-300'
                                           }`}
                                         >
                                           {item.kondisi}
                                         </span>
+                                        {item.riwayatPerubahanStatus && item.riwayatPerubahanStatus.length > 0 && (
+                                          <span
+                                            className="px-1 rounded text-[8px] font-bold bg-orange-950/70 border border-orange-500/40 text-orange-300"
+                                            title={`Perubahan status (${item.riwayatPerubahanStatus.length}x) — Kep. Kades No. ${item.riwayatPerubahanStatus[0].nomorKeputusanKades}`}
+                                          >
+                                            Kep. Kades
+                                          </span>
+                                        )}
                                       </div>
                                     </td>
                                     <td className="py-2 px-2 text-center min-w-[130px]">
@@ -1957,6 +2103,19 @@ export const AsetManagementView: React.FC = () => {
                                                 <Edit2 className="w-3.5 h-3.5" />
                                               )}
                                             </button>
+
+                                            {/* Perubahan Status Aset Setelah Disahkan (Wajib No. Kep. Kades & Foto Rapat Musdes) */}
+                                            {isVerifiedLocked && (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleOpenStatusChange(item)}
+                                                disabled={isMutasiDiajukan || isHapusDiajukan}
+                                                className="p-1 rounded-md bg-orange-950/70 hover:bg-orange-800 border border-orange-500/40 text-orange-300 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                                                title="Perubahan Status / Kondisi Aset Disahkan (Wajib No. Kep. Kades, Foto Rapat Musdes & Foto Terkini Aset)"
+                                              >
+                                                <SlidersHorizontal className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
 
                                             {/* Mutasi button */}
                                             <button
@@ -2494,6 +2653,7 @@ export const AsetManagementView: React.FC = () => {
                   >
                     <option value="Baik">Baik (B)</option>
                     <option value="Rusak Ringan">Rusak Ringan (RR)</option>
+                    <option value="Rusak Sedang">Rusak Sedang (RS)</option>
                     <option value="Rusak Berat">Rusak Berat (RB)</option>
                   </select>
                 </div>
@@ -2864,9 +3024,27 @@ export const AsetManagementView: React.FC = () => {
                     <p className="text-[11px] text-amber-100/85">
                       {isAdminOrSuper
                         ? 'Karena aset ini sudah disahkan, seluruh data pokok dikunci dan tidak dapat diedit maupun dihapus. Anda tetap dapat mengedit, mengganti, atau menambah Foto Fisik Aset & Foto BAST di bagian bawah. Untuk mengedit data pokok atau menghapus aset, batalkan pengesahan terlebih dahulu.'
-                        : 'Aset ini sudah diverifikasi & disahkan oleh Kecamatan sehingga data pokok terkunci dan tidak dapat diedit maupun dihapus. Anda hanya diperbolehkan mengganti atau menambah Foto Fisik Aset & Foto BAST di bagian bawah. Hubungi Admin Kecamatan jika perlu membuka kunci status pengesahan.'}
+                        : 'Aset ini sudah diverifikasi & disahkan oleh Kecamatan sehingga data pokok terkunci dan tidak dapat diedit maupun dihapus. Anda hanya diperbolehkan mengganti atau menambah Foto Fisik Aset & Foto BAST di bagian bawah. Untuk mengubah kondisi/status aset (misal Rusak Ringan/Sedang/Berat), gunakan tombol Perubahan Status Aset dengan melampirkan Nomor Keputusan Kepala Desa & Foto Keputusan Rapat Musdes.'}
                     </p>
                   </div>
+                </div>
+
+                <div className="pt-2 border-t border-amber-500/30 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] text-orange-200/90">
+                    Perubahan kondisi fisik aset setelah disahkan (misal Rusak Ringan / Sedang / Berat):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = liveSelectedAset;
+                      setShowEditModal(false);
+                      handleOpenStatusChange(target);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-orange-600/90 hover:bg-orange-500 text-white text-[11px] font-bold flex items-center gap-1.5 shadow cursor-pointer transition-colors"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Perubahan Status Aset (Kep. Kades + Musdes)</span>
+                  </button>
                 </div>
 
                 {isAdminOrSuper && (
@@ -3128,6 +3306,7 @@ export const AsetManagementView: React.FC = () => {
                   >
                     <option value="Baik">Baik (B)</option>
                     <option value="Rusak Ringan">Rusak Ringan (RR)</option>
+                    <option value="Rusak Sedang">Rusak Sedang (RS)</option>
                     <option value="Rusak Berat">Rusak Berat (RB)</option>
                   </select>
                 </div>
@@ -3702,6 +3881,14 @@ export const AsetManagementView: React.FC = () => {
                 }
               : undefined
           }
+          onChangeStatus={
+            !isInspektorat
+              ? (aset) => {
+                  setShowDetailModal(false);
+                  handleOpenStatusChange(aset);
+                }
+              : undefined
+          }
         />
       )}
 
@@ -3880,6 +4067,298 @@ export const AsetManagementView: React.FC = () => {
                 <span>Ya, Hapus Aset</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Perubahan Status Aset Setelah Disahkan (Wajib Kep. Kades + Foto Rapat Musdes) */}
+      {!isInspektorat && statusChangeTarget && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-[#0E1526] border border-orange-500/40 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative max-h-[92vh] overflow-y-auto text-slate-100">
+            <button
+              type="button"
+              disabled={isSubmittingStatusChange}
+              onClick={() => setStatusChangeTarget(null)}
+              className="absolute top-5 right-5 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-start gap-3 mb-4 pr-8">
+              <span className="p-2.5 rounded-xl bg-orange-500/20 text-orange-400 shrink-0">
+                <SlidersHorizontal className="w-5 h-5" />
+              </span>
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  Perubahan Status / Kondisi Aset Disahkan
+                </h3>
+                <p className="text-xs text-orange-300/90">
+                  Persyaratan wajib: Nomor Keputusan Kepala Desa, Foto Keputusan Rapat Musyawarah Desa, &amp; Foto Terkini Aset
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 mb-4 text-xs space-y-1">
+              <div className="font-bold text-white text-sm">{statusChangeTarget.namaAset}</div>
+              <div className="text-slate-400 font-mono text-[11px] flex flex-wrap items-center gap-2">
+                <span>{statusChangeTarget.desaName}</span>
+                <span>•</span>
+                <span>Kode: {statusChangeTarget.kodeAset}</span>
+                {statusChangeTarget.nomorRegister && (
+                  <>
+                    <span>•</span>
+                    <span>Reg: {statusChangeTarget.nomorRegister}</span>
+                  </>
+                )}
+              </div>
+              <div className="pt-1 flex items-center gap-2">
+                <span className="text-slate-400">Kondisi Saat Ini:</span>
+                <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-amber-300 font-bold text-[11px]">
+                  {statusChangeTarget.kondisi}
+                </span>
+              </div>
+            </div>
+
+            {statusChangeError && (
+              <div className="mb-4 p-3 rounded-xl bg-red-950/60 border border-red-500/50 text-red-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span>{statusChangeError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveStatusChange} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-300 mb-1.5">
+                  Status / Kondisi Aset Baru <span className="text-red-400">*</span>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['Baik', 'Rusak Ringan', 'Rusak Sedang', 'Rusak Berat'] as KondisiAset[]).map((k) => {
+                    const isCurrent = k === statusChangeTarget.kondisi;
+                    const isSelected = statusChangeForm.kondisiBaru === k;
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        disabled={isCurrent}
+                        onClick={() => {
+                          setStatusChangeForm((prev) => ({ ...prev, kondisiBaru: k }));
+                          setStatusChangeError('');
+                        }}
+                        className={`px-3 py-2 rounded-xl border font-bold text-xs flex items-center justify-between transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          isSelected
+                            ? 'bg-orange-600/30 border-orange-400 text-orange-200 shadow-sm'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <span>{k}</span>
+                        {isCurrent && <span className="text-[9px] text-slate-400 font-normal">(Saat Ini)</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-300 mb-1">
+                  Nomor Keputusan Kepala Desa <span className="text-red-400">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={statusChangeForm.nomorKeputusanKades}
+                  onChange={(e) => {
+                    setStatusChangeForm((prev) => ({ ...prev, nomorKeputusanKades: e.target.value }));
+                    setStatusChangeError('');
+                  }}
+                  placeholder="Contoh: 140/08/KEP-KADES/DS-SRB/2026"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white font-mono text-xs focus:border-orange-500 focus:outline-none"
+                />
+                <span className="text-[10px] text-slate-400 mt-1 block">
+                  Wajib diisi sesuai Surat Keputusan Kepala Desa tentang perubahan status/kondisi aset desa
+                </span>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-300 mb-1.5">
+                  Foto Keputusan Rapat Musyawarah Desa Tentang Perubahan Aset Desa{' '}
+                  <span className="text-red-400">* (Wajib Diunggah)</span>
+                </label>
+
+                {uploadingMusdesFoto ? (
+                  <div className="p-6 rounded-xl bg-slate-900 border border-orange-500/40 flex items-center justify-center gap-2 text-orange-300">
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <span>Mengompresi &amp; memproses foto dokumen Musdes...</span>
+                  </div>
+                ) : statusChangeForm.fotoKeputusanMusdes ? (
+                  <div className="rounded-xl bg-slate-950 border border-emerald-500/40 overflow-hidden">
+                    <img
+                      src={getPhotoUrl(statusChangeForm.fotoKeputusanMusdes)}
+                      alt="Preview Keputusan Rapat Musdes"
+                      className="w-full max-h-[220px] object-contain bg-slate-950"
+                    />
+                    <div className="p-2.5 bg-slate-900/90 border-t border-slate-800 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1.5">
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        Foto Keputusan Rapat Musdes siap disimpan
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <label className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer">
+                          Ganti Foto
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) handleMusdesFotoUpload(file);
+                            }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setStatusChangeForm((prev) => ({ ...prev, fotoKeputusanMusdes: '' }))}
+                          className="px-2.5 py-1 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-300 text-[11px] font-semibold cursor-pointer"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <label className="flex flex-col items-center justify-center p-5 rounded-xl bg-slate-900/80 hover:bg-slate-900 border-2 border-dashed border-orange-500/50 hover:border-orange-400 transition-colors cursor-pointer text-center gap-2">
+                    <Camera className="w-7 h-7 text-orange-400" />
+                    <div className="font-bold text-orange-200 text-xs">
+                      Klik di sini untuk unggah Foto Keputusan Rapat Musyawarah Desa
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Format JPG/PNG — Foto Berita Acara / Keputusan Rapat Musdes tentang perubahan aset desa
+                    </div>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleMusdesFotoUpload(file);
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* Upload Foto Terkini Aset (Wajib) */}
+              <div>
+                <label className="block font-semibold text-slate-300 mb-1.5">
+                  Foto Terkini Kondisi Fisik Aset{' '}
+                  <span className="text-red-400">* (Wajib Diunggah)</span>
+                </label>
+
+                {uploadingTerkiniFoto ? (
+                  <div className="p-6 rounded-xl bg-slate-900 border border-emerald-500/40 flex items-center justify-center gap-2 text-emerald-300">
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <span>Mengompresi &amp; memproses foto terkini aset...</span>
+                  </div>
+                ) : statusChangeForm.fotoTerkiniAset ? (
+                  <div className="rounded-xl bg-slate-950 border border-emerald-500/40 overflow-hidden">
+                    <img
+                      src={getPhotoUrl(statusChangeForm.fotoTerkiniAset)}
+                      alt="Preview Foto Terkini Aset"
+                      className="w-full max-h-[220px] object-contain bg-slate-950"
+                    />
+                    <div className="p-2.5 bg-slate-900/90 border-t border-slate-800 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1.5">
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        Foto Terkini Aset siap disimpan
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <label className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer">
+                          Ganti Foto
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) handleTerkiniFotoUpload(file);
+                            }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setStatusChangeForm((prev) => ({ ...prev, fotoTerkiniAset: '' }))}
+                          className="px-2.5 py-1 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-300 text-[11px] font-semibold cursor-pointer"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <label className="flex flex-col items-center justify-center p-5 rounded-xl bg-slate-900/80 hover:bg-slate-900 border-2 border-dashed border-emerald-500/50 hover:border-emerald-400 transition-colors cursor-pointer text-center gap-2">
+                    <Camera className="w-7 h-7 text-emerald-400" />
+                    <div className="font-bold text-emerald-200 text-xs">
+                      Klik di sini untuk unggah Foto Terkini Aset
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Format JPG/PNG — Foto kondisi fisik aset saat ini (Baik / Rusak Ringan / Rusak Sedang / Rusak Berat)
+                    </div>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleTerkiniFotoUpload(file);
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-300 mb-1">
+                  Catatan / Penjelasan Kondisi Fisik (Opsional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={statusChangeForm.catatan}
+                  onChange={(e) => setStatusChangeForm((prev) => ({ ...prev, catatan: e.target.value }))}
+                  placeholder="Contoh: Kerusakan ringan pada mesin setelah pemeriksaan Musdes bersama BPD..."
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-xs resize-none focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-slate-800 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={isSubmittingStatusChange}
+                  onClick={() => setStatusChangeTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isSubmittingStatusChange ||
+                    uploadingMusdesFoto ||
+                    uploadingTerkiniFoto ||
+                    !statusChangeForm.nomorKeputusanKades.trim() ||
+                    !statusChangeForm.fotoKeputusanMusdes.trim() ||
+                    !statusChangeForm.fotoTerkiniAset.trim() ||
+                    statusChangeForm.kondisiBaru === statusChangeTarget.kondisi
+                  }
+                  className="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-bold shadow-lg shadow-orange-600/25 flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isSubmittingStatusChange ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <SlidersHorizontal className="w-4 h-4" />
+                  )}
+                  <span>{isSubmittingStatusChange ? 'Menyimpan Perubahan...' : 'Simpan Perubahan Status Aset'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

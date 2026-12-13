@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { User, UserRole } from '../types';
+import { getPhotoUrl, handlePhotoError } from '../utils/photoUrl';
 import {
   UserCog,
   Plus,
@@ -14,17 +15,23 @@ import {
   X,
   AlertCircle,
   CheckCircle2,
-  Eye
+  Eye,
+  RefreshCw,
+  Copy,
+  Check,
+  UserRound,
 } from 'lucide-react';
 
 export const UserManagementView: React.FC = () => {
-  const { users, desas, currentUser, addUser, updateUser, deleteUser } = useApp();
+  const { users, desas, currentUser, addUser, updateUser, deleteUser, refreshServerData } = useApp();
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const isAdminKecamatan = currentUser?.role === 'admin_kecamatan';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterRole, setFilterRole] = useState<'all' | UserRole>('all');
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -160,6 +167,25 @@ export const UserManagementView: React.FC = () => {
     setTimeout(() => setToastMsg(''), 4000);
   };
 
+  const handleRefreshUsers = async () => {
+    setIsRefreshing(true);
+    try {
+      await refreshServerData(true);
+      setToastMsg('Daftar ID / Email dan Kata Sandi terbaru berhasil disinkronkan dari server.');
+      setTimeout(() => setToastMsg(''), 3500);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
+  const handleCopyCredentials = (user: User) => {
+    const text = `Nama: ${user.name}\nID/Email: ${user.email}\nKata Sandi: ${user.password}`;
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedUserId(user.id);
+      setTimeout(() => setCopiedUserId((prev) => (prev === user.id ? null : prev)), 2000);
+    }).catch(() => {});
+  };
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
@@ -189,15 +215,28 @@ export const UserManagementView: React.FC = () => {
           </p>
         </div>
 
-        {isSuperAdmin && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={handleOpenAdd}
-            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-red-600/20 transition-all cursor-pointer"
+            type="button"
+            onClick={handleRefreshUsers}
+            disabled={isRefreshing}
+            className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+            title="Sinkronkan perubahan kata sandi terbaru dari Admin Desa"
           >
-            <Plus className="w-4 h-4" />
-            <span>Tambah Admin Baru</span>
+            <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+            <span>{isRefreshing ? 'Menyinkronkan...' : 'Segarkan Data'}</span>
           </button>
-        )}
+
+          {isSuperAdmin && (
+            <button
+              onClick={handleOpenAdd}
+              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-red-600/20 transition-all cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Admin Baru</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filter and Search Bar */}
@@ -264,17 +303,31 @@ export const UserManagementView: React.FC = () => {
                       {idx + 1}
                     </td>
                     <td className="py-3 px-3 font-semibold text-white">
-                      {u.name}
-                      {currentUser?.id === u.id && (
-                        <span className="ml-2 text-[10px] bg-amber-500/20 text-amber-300 px-1.5 py-0.2 rounded border border-amber-500/30">
-                          Anda Saat Ini
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {u.fotoPetugas ? (
+                          <img
+                            src={getPhotoUrl(u.fotoPetugas)}
+                            alt={u.name}
+                            onError={handlePhotoError}
+                            className="w-7 h-7 rounded-full object-cover border border-emerald-500/40 shrink-0"
+                          />
+                        ) : (
+                          <span className="w-7 h-7 rounded-full bg-slate-800 border border-slate-700 text-slate-400 flex items-center justify-center shrink-0">
+                            <UserRound className="w-3.5 h-3.5" />
+                          </span>
+                        )}
+                        <span className="truncate">{u.name}</span>
+                        {currentUser?.id === u.id && (
+                          <span className="text-[10px] bg-amber-500/20 text-amber-300 px-1.5 py-0.2 rounded border border-amber-500/30 shrink-0">
+                            Anda Saat Ini
+                          </span>
+                        )}
+                      </div>
                     </td>
-                    <td className="py-3 px-3 font-mono text-slate-300">
+                    <td className="py-3 px-3 font-mono text-slate-200">
                       {u.email}
                     </td>
-                    <td className="py-3 px-3 font-mono text-slate-400 text-[11px]">
+                    <td className="py-3 px-3 font-mono text-emerald-300 font-semibold text-[11px]">
                       {u.password}
                     </td>
                     <td className="py-3 px-3">
@@ -303,6 +356,18 @@ export const UserManagementView: React.FC = () => {
                     </td>
                     <td className="py-3 px-3 text-center">
                       <div className="flex items-center justify-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyCredentials(u)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-emerald-300 transition-colors cursor-pointer"
+                          title="Salin ID/Email & Kata Sandi"
+                        >
+                          {copiedUserId === u.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                         {(isSuperAdmin || (isAdminKecamatan && u.role === 'admin_desa')) && (
                           <button
                             onClick={() => handleOpenEdit(u)}

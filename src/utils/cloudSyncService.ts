@@ -1,5 +1,5 @@
 import { Peer, DataConnection } from 'peerjs';
-import { Aset, PermohonanVerifikasi, PengesahanLaporan, Desa, User, KecamatanProfile } from '../types';
+import { Aset, PermohonanVerifikasi, PengesahanLaporan, Desa, User, KecamatanProfile, SystemAnnouncement } from '../types';
 
 export interface FullSyncPayload {
   version: number;
@@ -12,6 +12,8 @@ export interface FullSyncPayload {
   desas?: Desa[];
   users?: User[];
   kecamatanProfile?: KecamatanProfile;
+  announcements?: SystemAnnouncement[];
+  deletedAnnouncementIds?: string[];
   deletedId?: string;
   deletedAssetIds?: string[];
   updatedDesa?: Desa;

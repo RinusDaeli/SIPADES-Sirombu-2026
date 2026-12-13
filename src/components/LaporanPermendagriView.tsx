@@ -562,6 +562,8 @@ export const LaporanPermendagriView: React.FC = () => {
                                             ? 'text-emerald-300 bg-emerald-950/60'
                                             : item.kondisi === 'Rusak Ringan'
                                             ? 'text-amber-300 bg-amber-950/60'
+                                            : item.kondisi === 'Rusak Sedang'
+                                            ? 'text-orange-300 bg-orange-950/60'
                                             : 'text-red-300 bg-red-950/60'
                                         }`}
                                       >
@@ -652,6 +654,8 @@ export const LaporanPermendagriView: React.FC = () => {
                                     ? 'text-emerald-300 bg-emerald-950/60'
                                     : item.kondisi === 'Rusak Ringan'
                                     ? 'text-amber-300 bg-amber-950/60'
+                                    : item.kondisi === 'Rusak Sedang'
+                                    ? 'text-orange-300 bg-orange-950/60'
                                     : 'text-red-300 bg-red-950/60'
                                 }`}
                               >

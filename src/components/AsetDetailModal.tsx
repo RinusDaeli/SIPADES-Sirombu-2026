@@ -29,6 +29,7 @@ interface AsetDetailModalProps {
   onClose: () => void;
   onOpenBarcode: (aset: Aset) => void;
   onEditPhoto?: (aset: Aset) => void;
+  onChangeStatus?: (aset: Aset) => void;
 }
 
 export const AsetDetailModal: React.FC<AsetDetailModalProps> = ({
@@ -37,6 +38,7 @@ export const AsetDetailModal: React.FC<AsetDetailModalProps> = ({
   onClose,
   onOpenBarcode,
   onEditPhoto,
+  onChangeStatus,
 }) => {
   const { currentUser, verifikasiList, pengesahanList, batalkanVerifikasiAset } = useApp();
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState<number>(0);
@@ -246,6 +248,110 @@ export const AsetDetailModal: React.FC<AsetDetailModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Riwayat Perubahan Status / Kondisi Setelah Disahkan */}
+              {Array.isArray(aset.riwayatPerubahanStatus) && aset.riwayatPerubahanStatus.length > 0 && (
+                <div className="bg-slate-900/80 rounded-xl p-4 border border-orange-500/30 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-orange-400" />
+                      <h3 className="text-xs font-bold text-orange-200 uppercase tracking-wider">
+                        Riwayat Perubahan Status Aset ({aset.riwayatPerubahanStatus.length})
+                      </h3>
+                    </div>
+                    <span className="text-[10px] text-slate-400">Kep. Kades &amp; Musdes</span>
+                  </div>
+                  <div className="space-y-3">
+                    {aset.riwayatPerubahanStatus.map((rw) => (
+                      <div
+                        key={rw.id}
+                        className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 font-bold">
+                            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
+                              {rw.kondisiSebelumnya}
+                            </span>
+                            <span className="text-slate-500">→</span>
+                            <span className="px-2 py-0.5 rounded bg-orange-950 text-orange-300 border border-orange-500/40 text-[10px]">
+                              {rw.kondisiBaru}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {formatTanggalWaktuIndonesia(rw.tanggalPerubahan, true)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] space-y-0.5">
+                          <div>
+                            <span className="text-slate-400">No. Keputusan Kades: </span>
+                            <span className="font-mono font-bold text-amber-300">
+                              {rw.nomorKeputusanKades}
+                            </span>
+                          </div>
+                          <div className="text-slate-400 text-[10px]">
+                            Diubah oleh: <span className="text-slate-200 font-medium">{rw.diubahOleh}</span>
+                          </div>
+                          {rw.catatan && (
+                            <p className="text-slate-300 italic text-[11px] pt-0.5">
+                              &quot;{rw.catatan}&quot;
+                            </p>
+                          )}
+                        </div>
+                        {(rw.fotoKeputusanMusdes || rw.fotoTerkiniAset) && (
+                          <div className="pt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {rw.fotoKeputusanMusdes && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxImage({
+                                    url: rw.fotoKeputusanMusdes,
+                                    title: `Keputusan Rapat Musdes (${rw.nomorKeputusanKades}) - ${aset.namaAset}`,
+                                  })
+                                }
+                                className="w-full relative group rounded-lg overflow-hidden bg-slate-900 border border-slate-700 hover:border-orange-400/60 transition-colors cursor-pointer text-left"
+                              >
+                                <img
+                                  src={getPhotoUrl(rw.fotoKeputusanMusdes)}
+                                  alt={`Foto Musdes ${rw.nomorKeputusanKades}`}
+                                  onError={handlePhotoError}
+                                  className="w-full h-[120px] object-contain mx-auto bg-slate-950"
+                                />
+                                <div className="px-2 py-1.5 bg-slate-900/90 border-t border-slate-800 flex items-center justify-between text-[10px] text-orange-300 font-semibold">
+                                  <span className="truncate">Foto Rapat Musdes</span>
+                                  <Maximize2 className="w-3 h-3 shrink-0" />
+                                </div>
+                              </button>
+                            )}
+                            {rw.fotoTerkiniAset && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxImage({
+                                    url: rw.fotoTerkiniAset!,
+                                    title: `Foto Terkini Aset (${rw.kondisiBaru}) - ${aset.namaAset}`,
+                                  })
+                                }
+                                className="w-full relative group rounded-lg overflow-hidden bg-slate-900 border border-slate-700 hover:border-emerald-400/60 transition-colors cursor-pointer text-left"
+                              >
+                                <img
+                                  src={getPhotoUrl(rw.fotoTerkiniAset)}
+                                  alt={`Foto Terkini ${aset.namaAset}`}
+                                  onError={handlePhotoError}
+                                  className="w-full h-[120px] object-contain mx-auto bg-slate-950"
+                                />
+                                <div className="px-2 py-1.5 bg-slate-900/90 border-t border-slate-800 flex items-center justify-between text-[10px] text-emerald-300 font-semibold">
+                                  <span className="truncate">Foto Terkini Aset</span>
+                                  <Maximize2 className="w-3 h-3 shrink-0" />
+                                </div>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Right Column: Asset Details & Quick Actions (5 cols) */}
@@ -291,6 +397,8 @@ export const AsetDetailModal: React.FC<AsetDetailModalProps> = ({
                           ? 'bg-emerald-950 text-emerald-300 border border-emerald-500/40'
                           : aset.kondisi === 'Rusak Ringan'
                           ? 'bg-amber-950 text-amber-300 border border-amber-500/40'
+                          : aset.kondisi === 'Rusak Sedang'
+                          ? 'bg-orange-950 text-orange-300 border border-orange-500/40'
                           : 'bg-red-950 text-red-300 border border-red-500/40'
                       }`}
                     >
@@ -466,8 +574,23 @@ export const AsetDetailModal: React.FC<AsetDetailModalProps> = ({
                   )}
                 </div>
 
-                {/* Print Barcode & Edit Photo Action Buttons */}
+                {/* Print Barcode, Change Status & Edit Photo Action Buttons */}
                 <div className="pt-4 border-t border-slate-800 space-y-2">
+                  {isVerified &&
+                    onChangeStatus &&
+                    aset.status !== 'terhapus' &&
+                    aset.status !== 'mutasi_diajukan' &&
+                    aset.status !== 'terhapus_diajukan' && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeStatus(aset)}
+                        className="w-full py-2 px-4 rounded-xl bg-orange-950/80 hover:bg-orange-900 border border-orange-500/50 text-orange-200 hover:text-white font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
+                      >
+                        <FileCheck2 className="w-4 h-4 text-orange-400" />
+                        <span>Perubahan Status Aset (Kep. Kades + Musdes)</span>
+                      </button>
+                    )}
+
                   {onEditPhoto &&
                     aset.status !== 'terhapus' &&
                     aset.status !== 'mutasi_diajukan' &&

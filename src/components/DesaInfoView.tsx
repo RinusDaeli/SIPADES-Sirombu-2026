@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { formatRupiah, exportToPermendagriPDF, formatNamaDesaTitleCase } from '../utils/reportGenerator';
 import { INITIAL_KECAMATAN_PROFILE, INITIAL_DESA_LIST } from '../data/initialData';
 import { NiasBaratLogo } from './NiasBaratLogo';
+import { ChangePasswordModal } from './ChangePasswordModal';
 import {
   Building2,
   Building,
@@ -26,12 +27,15 @@ import {
   Briefcase,
   RefreshCw,
   Eye,
+  KeyRound,
+  Lock,
 } from 'lucide-react';
 import { Desa, KecamatanProfile } from '../types';
 
 export const DesaInfoView: React.FC = () => {
   const {
     desas,
+    users,
     updateDesa,
     currentUser,
     asets,
@@ -42,6 +46,8 @@ export const DesaInfoView: React.FC = () => {
     updateKecamatanProfile,
     saveMasterToSourceCode,
   } = useApp();
+
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
 
   const isDesaUser = currentUser?.role === 'admin_desa';
   const isInspektorat = currentUser?.role === 'inspektorat';
@@ -844,6 +850,75 @@ export const DesaInfoView: React.FC = () => {
                 )}
                 </fieldset>
               </form>
+
+              {/* Kartu Akun Login Admin Desa (Untuk Admin Desa: Ubah Kata Sandi; Untuk Admin/Super Admin: Lihat ID/Email & Kata Sandi) */}
+              {(isDesaUser || isKecamatanOrSuper) && (() => {
+                const desaAccount = users.find(
+                  (u) => u.role === 'admin_desa' && u.desaId === targetDesa.id
+                );
+                if (!desaAccount && !isDesaUser) return null;
+                const accountEmail = desaAccount?.email || currentUser?.email || '-';
+                const accountPassword = desaAccount?.password || '-';
+
+                return (
+                  <div className="mt-4 pt-4 border-t border-slate-800">
+                    <div className="bg-slate-900/80 border border-emerald-500/30 rounded-xl p-4 space-y-3 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="p-2 rounded-lg bg-emerald-500/15 text-emerald-400">
+                            <KeyRound className="w-4 h-4" />
+                          </span>
+                          <div>
+                            <h4 className="font-bold text-white text-xs">
+                              Akun Login Admin {targetDesa.name}
+                            </h4>
+                            <p className="text-[11px] text-slate-400">
+                              {isDesaUser
+                                ? 'ID / Email login terkunci. Anda dapat mengubah kata sandi akun desa.'
+                                : 'ID / Email serta kata sandi akun Admin Desa ini dapat dipantau oleh Admin / Super Admin.'}
+                            </p>
+                          </div>
+                        </div>
+                        {isDesaUser && (
+                          <button
+                            type="button"
+                            onClick={() => setShowChangePasswordModal(true)}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-emerald-600/20 cursor-pointer shrink-0"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Ubah Kata Sandi</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2">
+                          <div className="text-[10px] text-slate-400 flex items-center justify-between mb-0.5">
+                            <span>ID / Email Login</span>
+                            <span className="inline-flex items-center gap-1 text-amber-400 font-semibold">
+                              <Lock className="w-2.5 h-2.5" /> Tetap
+                            </span>
+                          </div>
+                          <div className="font-mono text-slate-200 font-semibold break-all">
+                            {accountEmail}
+                          </div>
+                        </div>
+
+                        {isKecamatanOrSuper && (
+                          <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2">
+                            <div className="text-[10px] text-slate-400 mb-0.5">
+                              Kata Sandi Aktif
+                            </div>
+                            <div className="font-mono text-emerald-300 font-bold break-all">
+                              {accountPassword}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Right Preview Section (5 cols) */}
@@ -1055,6 +1130,10 @@ export const DesaInfoView: React.FC = () => {
           </div>
         </>
       )}
+      <ChangePasswordModal
+        isOpen={showChangePasswordModal}
+        onClose={() => setShowChangePasswordModal(false)}
+      />
     </div>
   );
 };

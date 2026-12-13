@@ -23,7 +23,7 @@ export const AnnouncementReaderModal: React.FC<AnnouncementReaderModalProps> = (
   onClose,
   onOpenBroadcast,
 }) => {
-  const { announcements, markAnnouncementAsRead } = useApp();
+  const { visibleAnnouncements, markAnnouncementAsRead } = useApp();
 
   if (!isOpen) return null;
 
@@ -65,7 +65,7 @@ export const AnnouncementReaderModal: React.FC<AnnouncementReaderModalProps> = (
 
         {/* List of announcements */}
         <div className="p-6 sm:p-8 space-y-6 overflow-y-auto">
-          {announcements.length === 0 ? (
+          {visibleAnnouncements.length === 0 ? (
             <div className="p-12 text-center bg-slate-900/60 rounded-2xl border border-dashed border-slate-800 space-y-3">
               <CheckCircle className="w-12 h-12 text-emerald-400 mx-auto" />
               <p className="text-base font-bold text-slate-200">Tidak ada pengumuman baru</p>
@@ -74,7 +74,7 @@ export const AnnouncementReaderModal: React.FC<AnnouncementReaderModalProps> = (
               </p>
             </div>
           ) : (
-            announcements.map((ann) => {
+            visibleAnnouncements.map((ann) => {
               const isUrgent = ann.priority === 'urgent';
               const isWarning = ann.priority === 'warning';
 
@@ -175,7 +175,7 @@ export const AnnouncementReaderModal: React.FC<AnnouncementReaderModalProps> = (
         {/* Footer */}
         <div className="flex items-center justify-between px-6 sm:px-8 py-4 border-t border-slate-800 bg-[#070D1F] shrink-0 gap-3">
           <span className="text-xs text-slate-400">
-            Total {announcements.length} pengumuman aktif dari Super Admin
+            Total {visibleAnnouncements.length} pengumuman aktif dari Super Admin
           </span>
           <div className="flex items-center gap-2.5">
             {onOpenBroadcast && (

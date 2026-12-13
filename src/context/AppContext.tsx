@@ -4,6 +4,8 @@ import {
   Desa,
   Aset,
   KlasAset,
+  KondisiAset,
+  RiwayatPerubahanStatusAset,
   PermohonanVerifikasi,
   PengesahanLaporan,
   TipeVerifikasi,
@@ -41,9 +43,13 @@ import {
   saveAllToCpanel,
   saveDesasToCpanel,
   saveUsersToCpanel,
+  updateUserPasswordOnCpanel,
+  updateUserPhotoOnCpanel,
   saveVerifikasiToCpanel,
   savePengesahanToCpanel,
   saveKecamatanToCpanel,
+  saveAnnouncementToCpanel,
+  deleteAnnouncementFromCpanel,
   pingCpanel,
 } from '../lib/cpanelService';
 import {
@@ -82,8 +88,14 @@ interface AppContextType {
   firestoreQuotaDetail: string;
   checkFirestoreQuotaStatus: () => Promise<{ status: FirestoreQuotaStatus; detail: string; timestamp: Date }>;
   announcements: SystemAnnouncement[];
-  sendAnnouncement: (title: string, message: string, priority?: 'normal' | 'urgent' | 'warning') => Promise<void>;
-  deleteAnnouncement: (id: string) => Promise<void>;
+  visibleAnnouncements: SystemAnnouncement[];
+  sendAnnouncement: (
+    title: string,
+    message: string,
+    priority?: 'normal' | 'urgent' | 'warning',
+    targetAudience?: string
+  ) => Promise<{ success: boolean; cpanelSynced: boolean; message?: string }>;
+  deleteAnnouncement: (id: string) => Promise<{ success: boolean; cpanelSynced: boolean; message?: string }>;
   markAnnouncementAsRead: (id: string) => void;
   unreadAnnouncementCount: number;
   saveAllToCloudFirebase: (overrides?: {
@@ -107,6 +119,8 @@ interface AppContextType {
   // Users (Super Admin)
   addUser: (data: Omit<User, 'id' | 'createdAt'>) => { success: boolean; message?: string };
   updateUser: (id: string, data: Partial<User>) => { success: boolean; message?: string };
+  changeOwnPassword: (oldPassword: string, newPassword: string) => Promise<{ success: boolean; cpanelSynced?: boolean; message?: string }>;
+  updateOwnPhoto: (fotoPetugas: string) => Promise<{ success: boolean; cpanelSynced?: boolean; message?: string }>;
   deleteUser: (id: string) => { success: boolean; message?: string };
   
   // Assets
@@ -117,6 +131,16 @@ interface AppContextType {
     data: Partial<Aset>,
     options?: { bypassVerificationLock?: boolean }
   ) => { success: boolean; message?: string; photoOnly?: boolean; cpanelSynced?: boolean };
+  ubahStatusAsetDisahkan: (
+    asetId: string,
+    payload: {
+      kondisiBaru: KondisiAset;
+      nomorKeputusanKades: string;
+      fotoKeputusanMusdes: string;
+      fotoTerkiniAset: string;
+      catatan?: string;
+    }
+  ) => Promise<{ success: boolean; message: string; cpanelSynced?: boolean }>;
   deleteAset: (id: string) => { success: boolean; message?: string };
   deleteAllAsetsByDesa: (
     desaId: string,
@@ -292,6 +316,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
+  const [deletedAnnouncementIds, setDeletedAnnouncementIds] = useState<Set<string>>(() => {
+    try {
+      const saved = localStorage.getItem('SIPADES_DELETED_ANNOUNCEMENTS');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return new Set<string>(parsed.filter(Boolean));
+      }
+    } catch {}
+    return new Set<string>();
+  });
+  const deletedAnnouncementIdsRef = useRef<Set<string>>(deletedAnnouncementIds);
+  deletedAnnouncementIdsRef.current = deletedAnnouncementIds;
+
+  const pendingAnnouncementIdsRef = useRef<string[]>(
+    (() => {
+      try {
+        const saved = localStorage.getItem('SIPADES_PENDING_ANNOUNCEMENTS');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed.filter(Boolean);
+        }
+      } catch {}
+      return [];
+    })()
+  );
+
   const [announcements, setAnnouncements] = useState<SystemAnnouncement[]>(() => {
     try {
       const saved = localStorage.getItem('SIPADES_ANNOUNCEMENTS');
@@ -302,6 +352,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
     return [];
   });
+  const announcementsRef = useRef<SystemAnnouncement[]>(announcements);
+  announcementsRef.current = announcements;
+
+  const lastKnownAnnouncementCountRef = useRef<number>(announcements.length);
+  const lastKnownAnnouncementUpdatedRef = useRef<string>('');
 
   const [readAnnouncementIds, setReadAnnouncementIds] = useState<Set<string>>(() => {
     try {
@@ -325,59 +380,228 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
-  const unreadAnnouncementCount = useMemo(() => {
-    return announcements.filter((a) => !readAnnouncementIds.has(a.id)).length;
-  }, [announcements, readAnnouncementIds]);
-
-  const sendAnnouncement = useCallback(async (title: string, message: string, priority: 'normal' | 'urgent' | 'warning' = 'warning') => {
-    const isAllowed = currentUser?.role === 'super_admin' || currentUser?.role === 'admin_kecamatan';
-    if (!isAllowed) {
-      console.warn('Hanya Super Admin dan Admin Kecamatan yang berhak mengirim siaran/pengumuman!');
-      return;
-    }
-
-    const newAnn: SystemAnnouncement = {
-      id: `ann-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      title: title || 'Pemberitahuan dari Super Admin',
-      message,
-      senderName: currentUser?.name || 'Super Admin Sirombu',
-      createdAt: new Date().toISOString(),
-      priority,
-      active: true,
-    };
-
-    setAnnouncements((prev) => {
-      const next = [newAnn, ...prev.filter((a) => a.id !== newAnn.id)];
-      try { localStorage.setItem('SIPADES_ANNOUNCEMENTS', JSON.stringify(next)); } catch {}
-      return next;
-    });
-
-    try {
-      await fetch('/api/announcements/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newAnn),
-      });
-    } catch {}
-  }, [currentUser]);
-
-  const deleteAnnouncement = useCallback(async (id: string) => {
-    const isAllowed = currentUser?.role === 'super_admin' || currentUser?.role === 'admin_kecamatan';
-    if (!isAllowed) return;
-    setAnnouncements((prev) => {
-      const next = prev.filter((a) => a.id !== id);
-      try { localStorage.setItem('SIPADES_ANNOUNCEMENTS', JSON.stringify(next)); } catch {}
-      return next;
-    });
-
-    try {
-      await fetch('/api/announcements/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-    } catch {}
+  const isAnnouncementVisibleForUser = useCallback((ann: SystemAnnouncement, user: User | null): boolean => {
+    if (!ann || ann.active === false || !user) return false;
+    if (user.role === 'super_admin' || user.role === 'admin_kecamatan') return true;
+    const target = ann.targetAudience || 'all';
+    if (target === 'all') return true;
+    if (target === 'kecamatan') return false;
+    if (target === 'desa_all') return user.role === 'admin_desa';
+    return user.role === 'admin_desa' && user.desaId === target;
   }, []);
+
+  const visibleAnnouncements = useMemo(() => {
+    return announcements.filter((a) => isAnnouncementVisibleForUser(a, currentUser));
+  }, [announcements, currentUser, isAnnouncementVisibleForUser]);
+
+  const unreadAnnouncementCount = useMemo(() => {
+    return visibleAnnouncements.filter((a) => !readAnnouncementIds.has(a.id)).length;
+  }, [visibleAnnouncements, readAnnouncementIds]);
+
+  const syncAnnouncementsFromRemote = useCallback(
+    (remoteList?: SystemAnnouncement[], remoteDeletedIds?: string[], remoteUpdatedAt?: string) => {
+      const effectiveDeleted = new Set<string>(deletedAnnouncementIdsRef.current);
+      let deletedChanged = false;
+      if (Array.isArray(remoteDeletedIds)) {
+        remoteDeletedIds.forEach((id) => {
+          if (id && !effectiveDeleted.has(id)) {
+            effectiveDeleted.add(id);
+            deletedChanged = true;
+          }
+        });
+      }
+      if (deletedChanged) {
+        deletedAnnouncementIdsRef.current = effectiveDeleted;
+        setDeletedAnnouncementIds(effectiveDeleted);
+        try {
+          localStorage.setItem('SIPADES_DELETED_ANNOUNCEMENTS', JSON.stringify(Array.from(effectiveDeleted)));
+        } catch {}
+      }
+
+      if (Array.isArray(remoteList)) {
+        const pendingSet = new Set(pendingAnnouncementIdsRef.current);
+        const byId = new Map<string, SystemAnnouncement>();
+
+        remoteList.forEach((item) => {
+          if (item && item.id && !effectiveDeleted.has(item.id) && item.active !== false) {
+            byId.set(item.id, item);
+          }
+        });
+
+        // Keep unsynced local announcements not yet confirmed by server & not deleted
+        announcementsRef.current.forEach((localItem) => {
+          if (
+            localItem &&
+            localItem.id &&
+            pendingSet.has(localItem.id) &&
+            !effectiveDeleted.has(localItem.id) &&
+            !byId.has(localItem.id)
+          ) {
+            byId.set(localItem.id, localItem);
+          }
+        });
+
+        const sorted = Array.from(byId.values()).sort(
+          (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+        );
+        announcementsRef.current = sorted;
+        setAnnouncements(sorted);
+        try {
+          localStorage.setItem('SIPADES_ANNOUNCEMENTS', JSON.stringify(sorted));
+        } catch {}
+        lastKnownAnnouncementCountRef.current = sorted.length;
+        if (remoteUpdatedAt) {
+          lastKnownAnnouncementUpdatedRef.current = remoteUpdatedAt;
+        }
+      } else if (deletedChanged) {
+        const filtered = announcementsRef.current.filter((a) => !effectiveDeleted.has(a.id));
+        announcementsRef.current = filtered;
+        setAnnouncements(filtered);
+        try {
+          localStorage.setItem('SIPADES_ANNOUNCEMENTS', JSON.stringify(filtered));
+        } catch {}
+        lastKnownAnnouncementCountRef.current = filtered.length;
+      }
+    },
+    []
+  );
+
+  const sendAnnouncement = useCallback(
+    async (
+      title: string,
+      message: string,
+      priority: 'normal' | 'urgent' | 'warning' = 'warning',
+      targetAudience = 'all'
+    ): Promise<{ success: boolean; cpanelSynced: boolean; message?: string }> => {
+      const isAllowed = currentUser?.role === 'super_admin' || currentUser?.role === 'admin_kecamatan';
+      if (!isAllowed) {
+        console.warn('Hanya Super Admin dan Admin Kecamatan yang berhak mengirim siaran/pengumuman!');
+        return { success: false, cpanelSynced: false, message: 'Akses ditolak.' };
+      }
+
+      const newAnn: SystemAnnouncement = {
+        id: `ann-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        title: title || 'Pemberitahuan dari Super Admin',
+        message,
+        senderName: currentUser?.name || 'Super Admin Sirombu',
+        createdAt: new Date().toISOString(),
+        priority,
+        targetAudience: targetAudience || 'all',
+        active: true,
+      };
+
+      // Clear any tombstone match and track as pending until confirmed on server/cPanel
+      if (deletedAnnouncementIdsRef.current.has(newAnn.id)) {
+        const nextDeleted = new Set(deletedAnnouncementIdsRef.current);
+        nextDeleted.delete(newAnn.id);
+        deletedAnnouncementIdsRef.current = nextDeleted;
+        setDeletedAnnouncementIds(nextDeleted);
+        try {
+          localStorage.setItem('SIPADES_DELETED_ANNOUNCEMENTS', JSON.stringify(Array.from(nextDeleted)));
+        } catch {}
+      }
+
+      if (!pendingAnnouncementIdsRef.current.includes(newAnn.id)) {
+        pendingAnnouncementIdsRef.current = [...pendingAnnouncementIdsRef.current, newAnn.id];
+        try {
+          localStorage.setItem('SIPADES_PENDING_ANNOUNCEMENTS', JSON.stringify(pendingAnnouncementIdsRef.current));
+        } catch {}
+      }
+
+      const nextList = [newAnn, ...announcementsRef.current.filter((a) => a.id !== newAnn.id)];
+      announcementsRef.current = nextList;
+      setAnnouncements(nextList);
+      lastKnownAnnouncementCountRef.current = nextList.length;
+      try {
+        localStorage.setItem('SIPADES_ANNOUNCEMENTS', JSON.stringify(nextList));
+      } catch {}
+
+      syncManager.broadcastChange({
+        version: 2,
+        timestamp: new Date().toISOString(),
+        senderId: 'announcement_create',
+        announcements: nextList,
+        deletedAnnouncementIds: Array.from(deletedAnnouncementIdsRef.current),
+      });
+
+      const res = await saveAnnouncementToCpanel(newAnn, nextList);
+      if (res.success) {
+        pendingAnnouncementIdsRef.current = pendingAnnouncementIdsRef.current.filter((pid) => pid !== newAnn.id);
+        try {
+          localStorage.setItem('SIPADES_PENDING_ANNOUNCEMENTS', JSON.stringify(pendingAnnouncementIdsRef.current));
+        } catch {}
+        if (Array.isArray(res.announcements)) {
+          syncAnnouncementsFromRemote(res.announcements, Array.from(deletedAnnouncementIdsRef.current), new Date().toISOString());
+        } else {
+          lastKnownAnnouncementUpdatedRef.current = new Date().toISOString();
+        }
+        return { success: true, cpanelSynced: true, message: res.message };
+      }
+
+      return {
+        success: true,
+        cpanelSynced: false,
+        message: res.message || 'Pesan disimpan lokal dan akan otomatis dikirim ke server saat koneksi tersedia.',
+      };
+    },
+    [currentUser, syncAnnouncementsFromRemote]
+  );
+
+  const deleteAnnouncement = useCallback(
+    async (id: string): Promise<{ success: boolean; cpanelSynced: boolean; message?: string }> => {
+      const isAllowed = currentUser?.role === 'super_admin' || currentUser?.role === 'admin_kecamatan';
+      if (!isAllowed) {
+        return { success: false, cpanelSynced: false, message: 'Akses ditolak.' };
+      }
+
+      const nextDeleted = new Set<string>(deletedAnnouncementIdsRef.current);
+      nextDeleted.add(id);
+      deletedAnnouncementIdsRef.current = nextDeleted;
+      setDeletedAnnouncementIds(nextDeleted);
+      const allDeletedIds = Array.from(nextDeleted);
+      try {
+        localStorage.setItem('SIPADES_DELETED_ANNOUNCEMENTS', JSON.stringify(allDeletedIds));
+      } catch {}
+
+      pendingAnnouncementIdsRef.current = pendingAnnouncementIdsRef.current.filter((pid) => pid !== id);
+      try {
+        localStorage.setItem('SIPADES_PENDING_ANNOUNCEMENTS', JSON.stringify(pendingAnnouncementIdsRef.current));
+      } catch {}
+
+      const nextList = announcementsRef.current.filter((a) => a.id !== id);
+      announcementsRef.current = nextList;
+      setAnnouncements(nextList);
+      lastKnownAnnouncementCountRef.current = nextList.length;
+      try {
+        localStorage.setItem('SIPADES_ANNOUNCEMENTS', JSON.stringify(nextList));
+      } catch {}
+
+      syncManager.broadcastChange({
+        version: 2,
+        timestamp: new Date().toISOString(),
+        senderId: 'announcement_delete',
+        announcements: nextList,
+        deletedAnnouncementIds: allDeletedIds,
+      });
+
+      const res = await deleteAnnouncementFromCpanel(id, nextList, allDeletedIds);
+      if (res.success) {
+        if (Array.isArray(res.announcements)) {
+          syncAnnouncementsFromRemote(res.announcements, allDeletedIds, new Date().toISOString());
+        } else {
+          lastKnownAnnouncementUpdatedRef.current = new Date().toISOString();
+        }
+        return { success: true, cpanelSynced: true, message: res.message };
+      }
+
+      return {
+        success: false,
+        cpanelSynced: false,
+        message: res.message || 'Pesan dihapus di perangkat ini, namun gagal menarik dari server pusat.',
+      };
+    },
+    [currentUser, syncAnnouncementsFromRemote]
+  );
 
   const [desas, setDesas] = useState<Desa[]>(() => {
     try {
@@ -624,6 +848,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ? naFotos
               : [];
           const mergedBast = na.fotoBast || current.fotoBast || '';
+          const mergeRiwayatList = (
+            remoteList?: RiwayatPerubahanStatusAset[],
+            localList?: RiwayatPerubahanStatusAset[]
+          ): RiwayatPerubahanStatusAset[] | undefined => {
+            const rArr = Array.isArray(remoteList) ? remoteList : [];
+            const lArr = Array.isArray(localList) ? localList : [];
+            if (rArr.length === 0 && lArr.length === 0) return undefined;
+            const rMap = new Map<string, RiwayatPerubahanStatusAset>();
+            lArr.forEach((item) => {
+              if (item && item.id) rMap.set(item.id, item);
+            });
+            rArr.forEach((item) => {
+              if (item && item.id) {
+                const exist = rMap.get(item.id);
+                rMap.set(item.id, {
+                  ...(exist || {}),
+                  ...item,
+                  fotoKeputusanMusdes: item.fotoKeputusanMusdes || exist?.fotoKeputusanMusdes || '',
+                  fotoTerkiniAset: item.fotoTerkiniAset || exist?.fotoTerkiniAset || '',
+                });
+              }
+            });
+            return Array.from(rMap.values()).sort(
+              (x, y) => new Date(y.tanggalPerubahan || 0).getTime() - new Date(x.tanggalPerubahan || 0).getTime()
+            );
+          };
+          const mergedRiwayat = mergeRiwayatList(na.riwayatPerubahanStatus, current.riwayatPerubahanStatus);
 
           if (currTime > naTime && !changedSet.has(na.id)) {
             const chosen: Aset = {
@@ -631,6 +882,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...current,
               fotoAset: curFotos.length >= naFotos.length && curFotos.length > 0 ? curFotos : mergedPhotos,
               fotoBast: current.fotoBast || mergedBast,
+              ...(mergedRiwayat ? { riwayatPerubahanStatus: mergedRiwayat } : {}),
             };
             mergedMap.set(na.id, chosen);
             unsyncedToPush.push(chosen);
@@ -640,6 +892,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...na,
               fotoAset: mergedPhotos,
               fotoBast: mergedBast,
+              ...(mergedRiwayat ? { riwayatPerubahanStatus: mergedRiwayat } : {}),
             };
             if (na.statusVerifikasi === 'sedang_diproses') {
               delete chosen.diverifikasiOleh;
@@ -659,6 +912,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...na,
               fotoAset: mergedPhotos,
               fotoBast: mergedBast,
+              ...(mergedRiwayat ? { riwayatPerubahanStatus: mergedRiwayat } : {}),
               ...(localVerifiedMore
                 ? {
                     statusVerifikasi: 'sudah_diverifikasi' as const,
@@ -719,7 +973,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             a.kondisi !== b.kondisi ||
             a.nilaiPerolehan !== b.nilaiPerolehan ||
             (a.fotoAset || []).length !== (b.fotoAset || []).length ||
-            (a.fotoBast || '') !== (b.fotoBast || '')
+            (a.fotoBast || '') !== (b.fotoBast || '') ||
+            (a.riwayatPerubahanStatus || []).length !== (b.riwayatPerubahanStatus || []).length
           ) {
             changed = true;
             break;
@@ -756,13 +1011,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const flushPendingSyncQueue = useCallback(async (): Promise<number> => {
+    let flushedCount = 0;
+
+    // Flush any pending unsynced broadcast announcements
+    if (pendingAnnouncementIdsRef.current.length > 0) {
+      const pendingAnnSet = new Set(pendingAnnouncementIdsRef.current);
+      const pendingAnns = announcementsRef.current.filter((a) => pendingAnnSet.has(a.id));
+      for (const ann of pendingAnns) {
+        try {
+          const annRes = await saveAnnouncementToCpanel(ann, announcementsRef.current);
+          if (annRes.success) {
+            pendingAnnouncementIdsRef.current = pendingAnnouncementIdsRef.current.filter((pid) => pid !== ann.id);
+            try {
+              localStorage.setItem('SIPADES_PENDING_ANNOUNCEMENTS', JSON.stringify(pendingAnnouncementIdsRef.current));
+            } catch {}
+            flushedCount++;
+          }
+        } catch {}
+      }
+    }
+
     const pending = pendingSyncIdsRef.current;
-    if (!pending || pending.length === 0) return 0;
+    if (!pending || pending.length === 0) return flushedCount;
     const pool = asetsRef.current;
     const itemsToPush = pool.filter((a) => pending.includes(a.id));
     if (itemsToPush.length === 0) {
       markPendingSyncIds([], pending);
-      return 0;
+      return flushedCount;
     }
     try {
       const res = await saveBatchToCpanel(itemsToPush);
@@ -774,9 +1049,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (res.success) {
         setIsServerConnected(true);
       }
-      return succeededIds.length;
+      return flushedCount + succeededIds.length;
     } catch {
-      return 0;
+      return flushedCount;
     }
   }, [markPendingSyncIds]);
 
@@ -792,7 +1067,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           Array.isArray(cpData.asets) &&
           (cpData.asets.length > 0 ||
             (Array.isArray(cpData.deletedIds) && cpData.deletedIds.length > 0) ||
-            (Array.isArray(cpData.desas) && cpData.desas.length > 0))
+            (Array.isArray(cpData.desas) && cpData.desas.length > 0) ||
+            (Array.isArray(cpData.announcements) && cpData.announcements.length > 0) ||
+            (Array.isArray(cpData.deletedAnnouncementIds) && cpData.deletedAnnouncementIds.length > 0))
         ) {
           const remoteDeleted = Array.isArray(cpData.deletedIds) ? cpData.deletedIds : [];
           const effectiveDeleted = new Set<string>(deletedAssetIdsRef.current);
@@ -865,6 +1142,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setKecamatanProfile(cpData.kecamatanProfile);
             safeLocalStorageSetItem(STORAGE_KEYS.KECAMATAN_PROFILE, JSON.stringify(cpData.kecamatanProfile));
           }
+          syncAnnouncementsFromRemote(
+            cpData.announcements,
+            cpData.deletedAnnouncementIds,
+            cpData.announcementUpdatedAt || cpData.updatedAt
+          );
 
           setIsServerConnected(true);
           setLastSyncTime(new Date());
@@ -899,7 +1181,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsSyncing(false);
       }
     },
-    [desas, persistAsetsSafely, deletedAssetIds, mergeCpanelWithLocal, flushPendingSyncQueue, markPendingSyncIds]
+    [desas, persistAsetsSafely, deletedAssetIds, mergeCpanelWithLocal, flushPendingSyncQueue, markPendingSyncIds, syncAnnouncementsFromRemote]
   );
 
   // Pure cPanel Central Database Synchronization (Disconnected from Firebase)
@@ -945,7 +1227,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           Array.isArray(cpData.asets) &&
           (cpData.asets.length > 0 ||
             (Array.isArray(cpData.deletedIds) && cpData.deletedIds.length > 0) ||
-            (Array.isArray(cpData.desas) && cpData.desas.length > 0))
+            (Array.isArray(cpData.desas) && cpData.desas.length > 0) ||
+            (Array.isArray(cpData.announcements) && cpData.announcements.length > 0) ||
+            (Array.isArray(cpData.deletedAnnouncementIds) && cpData.deletedAnnouncementIds.length > 0))
         ) {
           const remoteDeleted = Array.isArray(cpData.deletedIds) ? cpData.deletedIds : [];
           const effectiveDeleted = new Set<string>(deletedAssetIdsRef.current);
@@ -1035,6 +1319,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             safeLocalStorageSetItem(STORAGE_KEYS.KECAMATAN_PROFILE, JSON.stringify(cpData.kecamatanProfile));
           }
 
+          syncAnnouncementsFromRemote(
+            cpData.announcements,
+            cpData.deletedAnnouncementIds,
+            cpData.announcementUpdatedAt || cpData.updatedAt
+          );
+
           setIsServerConnected(true);
           setLastSyncTime(new Date());
           lastKnownCpanelCount.current = merged.filter((a) => a.status !== 'terhapus').length;
@@ -1048,7 +1338,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     loadAuthoritativeCpanelData();
-  }, [desas, deletedAssetIds, mergeCpanelWithLocal, persistAsetsSafely, markPendingSyncIds]);
+  }, [desas, deletedAssetIds, mergeCpanelWithLocal, persistAsetsSafely, markPendingSyncIds, syncAnnouncementsFromRemote]);
 
   // Real-time Multi-Laptop Synchronization via SSE & Central Server
   useEffect(() => {
@@ -1123,14 +1413,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 safeLocalStorageSetItem(STORAGE_KEYS.KECAMATAN_PROFILE, JSON.stringify(serverData.kecamatanProfile));
               }
               if (Array.isArray(serverData.announcements)) {
-                setAnnouncements(serverData.announcements);
-                try { localStorage.setItem('SIPADES_ANNOUNCEMENTS', JSON.stringify(serverData.announcements)); } catch {}
+                syncAnnouncementsFromRemote(
+                  serverData.announcements,
+                  serverData.deletedAnnouncementIds,
+                  serverData.announcementUpdatedAt || serverData.updatedAt
+                );
               }
               setIsServerConnected(true);
               setLastSyncTime(new Date());
             } else if (payload && payload.type === 'ANNOUNCEMENT_CHANGED' && Array.isArray(payload.data)) {
-              setAnnouncements(payload.data);
-              try { localStorage.setItem('SIPADES_ANNOUNCEMENTS', JSON.stringify(payload.data)); } catch {}
+              syncAnnouncementsFromRemote(
+                payload.data,
+                Array.isArray(payload.deletedAnnouncementIds) ? payload.deletedAnnouncementIds : undefined,
+                payload.updatedAt
+              );
             }
           } catch (err) {
             console.warn('[SSE] Event parse notice:', err);
@@ -1157,7 +1453,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearTimeout(reconnectTimeout);
       if (eventSource) eventSource.close();
     };
-  }, [persistAsetsSafely, deletedAssetIds]);
+  }, [persistAsetsSafely, deletedAssetIds, syncAnnouncementsFromRemote]);
 
   // Automatic Real-Time Pulse for cPanel Web Hosting (Always Realtime every 15s + on focus/visibility/online)
   useEffect(() => {
@@ -1168,24 +1464,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (Date.now() < pausePulseUntil.current) return;
       isChecking = true;
       try {
-        if (pendingSyncIdsRef.current.length > 0) {
+        if (pendingSyncIdsRef.current.length > 0 || pendingAnnouncementIdsRef.current.length > 0) {
           await flushPendingSyncQueue();
         }
         const ping = await pingCpanel();
         if (ping.success && typeof ping.totalAset === 'number') {
           setIsServerConnected(true);
-          // Detect changes in cPanel database (total active assets or update timestamp or remote deletions)
+          // Detect changes in cPanel database (total active assets, update timestamp, remote deletions, or broadcast announcements)
           const timeDiffers = Boolean(ping.updatedAt && lastKnownCpanelUpdated.current && ping.updatedAt !== lastKnownCpanelUpdated.current);
           const hasRemoteDeletions = typeof ping.deletedCount === 'number' && ping.deletedCount > 0;
           const isCpanelPartial = ping.totalAset < 50 && asetsRef.current.length > 300 && !hasRemoteDeletions && !timeDiffers;
           const countDiffers = !isCpanelPartial && ping.totalAset !== lastKnownCpanelCount.current;
+          const annCountDiffers = typeof ping.announcementCount === 'number' && ping.announcementCount !== lastKnownAnnouncementCountRef.current;
+          const annTimeDiffers = Boolean(
+            ping.announcementUpdatedAt &&
+            lastKnownAnnouncementUpdatedRef.current &&
+            ping.announcementUpdatedAt !== lastKnownAnnouncementUpdatedRef.current
+          );
 
-          if ((countDiffers || timeDiffers) && !isCpanelPartial) {
-            lastKnownCpanelCount.current = ping.totalAset;
-            if (ping.updatedAt) lastKnownCpanelUpdated.current = ping.updatedAt;
+          if (((countDiffers || timeDiffers) && !isCpanelPartial) || annCountDiffers || annTimeDiffers) {
+            if (!isCpanelPartial) {
+              lastKnownCpanelCount.current = ping.totalAset;
+              if (ping.updatedAt) lastKnownCpanelUpdated.current = ping.updatedAt;
+            }
+            if (typeof ping.announcementCount === 'number') {
+              lastKnownAnnouncementCountRef.current = ping.announcementCount;
+            }
+            if (ping.announcementUpdatedAt) {
+              lastKnownAnnouncementUpdatedRef.current = ping.announcementUpdatedAt;
+            }
             await refreshServerData(true);
-          } else if (ping.updatedAt && !lastKnownCpanelUpdated.current) {
-            lastKnownCpanelUpdated.current = ping.updatedAt;
+          } else {
+            if (ping.updatedAt && !lastKnownCpanelUpdated.current) {
+              lastKnownCpanelUpdated.current = ping.updatedAt;
+            }
+            if (ping.announcementUpdatedAt && !lastKnownAnnouncementUpdatedRef.current) {
+              lastKnownAnnouncementUpdatedRef.current = ping.announcementUpdatedAt;
+            }
           }
         }
       } catch {
@@ -1331,9 +1646,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setKecamatanProfile(payload.kecamatanProfile);
       safeLocalStorageSetItem(STORAGE_KEYS.KECAMATAN_PROFILE, JSON.stringify(payload.kecamatanProfile));
     }
+    if (Array.isArray(payload.announcements) || Array.isArray(payload.deletedAnnouncementIds)) {
+      syncAnnouncementsFromRemote(payload.announcements, payload.deletedAnnouncementIds, payload.timestamp);
+    }
     setIsServerConnected(true);
     setLastSyncTime(new Date());
-  }, [persistAsetsSafely]);
+  }, [persistAsetsSafely, syncAnnouncementsFromRemote]);
 
   const broadcastCurrentState = useCallback(() => {
     syncManager.broadcastChange({
@@ -1346,8 +1664,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       desas,
       users,
       kecamatanProfile,
+      announcements,
+      deletedAnnouncementIds: Array.from(deletedAnnouncementIds),
     });
-  }, [asets, verifikasiList, pengesahanList, desas, users, kecamatanProfile]);
+  }, [asets, verifikasiList, pengesahanList, desas, users, kecamatanProfile, announcements, deletedAnnouncementIds]);
 
   // Connect to P2P and Cloud Sync Hub
   useEffect(() => {
@@ -1361,6 +1681,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       desas,
       users,
       kecamatanProfile,
+      announcements,
+      deletedAnnouncementIds: Array.from(deletedAnnouncementIds),
     }));
 
     const unsub = syncManager.onSync((remotePayload) => {
@@ -1370,7 +1692,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       unsub();
     };
-  }, [asets, verifikasiList, pengesahanList, desas, users, kecamatanProfile, importSyncPayload]);
+  }, [asets, verifikasiList, pengesahanList, desas, users, kecamatanProfile, announcements, deletedAnnouncementIds, importSyncPayload]);
 
   // Hydrate full photo & offline assets from IndexedDB on fresh page load
   useEffect(() => {
@@ -1454,7 +1776,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Local storage persistence fallbacks with safe storage protection against QuotaExceededError
   useEffect(() => {
     safeLocalStorageSetItem(STORAGE_KEYS.USERS, JSON.stringify(users));
-  }, [users]);
+    if (currentUser) {
+      const latest = users.find((u) => u.id === currentUser.id);
+      if (
+        latest &&
+        (latest.fotoPetugas !== currentUser.fotoPetugas ||
+          latest.password !== currentUser.password ||
+          latest.name !== currentUser.name)
+      ) {
+        setCurrentUser(latest);
+        const savedSess = localStorage.getItem(STORAGE_KEYS.AUTH_SESSION);
+        if (savedSess) {
+          try {
+            const sess: AuthSession = JSON.parse(savedSess);
+            sess.user = latest;
+            safeLocalStorageSetItem(STORAGE_KEYS.AUTH_SESSION, JSON.stringify(sess));
+          } catch {}
+        }
+      }
+    }
+  }, [users, currentUser]);
 
   useEffect(() => {
     persistAsetsSafely(asets);
@@ -1587,6 +1928,169 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }).catch((e) => console.warn('[Sync] User update failed:', e));
 
     return { success: true };
+  };
+
+  const changeOwnPassword = async (
+    oldPassword: string,
+    newPassword: string
+  ): Promise<{ success: boolean; cpanelSynced?: boolean; message?: string }> => {
+    if (!currentUser) {
+      return { success: false, message: 'Silakan login terlebih dahulu.' };
+    }
+    if (currentUser.role === 'inspektorat') {
+      return { success: false, message: 'Akun Inspektorat/Pemantau hanya memiliki akses melihat data.' };
+    }
+
+    const oldPw = (oldPassword || '').trim();
+    const newPw = (newPassword || '').trim();
+    if (!oldPw) {
+      return { success: false, message: 'Kata sandi lama wajib diisi.' };
+    }
+    if (newPw.length < 4) {
+      return { success: false, message: 'Kata sandi baru minimal 4 karakter.' };
+    }
+
+    const liveTarget = users.find((u) => u.id === currentUser.id) || currentUser;
+    if ((liveTarget.password || '').trim() !== oldPw) {
+      return { success: false, message: 'Kata sandi lama tidak sesuai.' };
+    }
+
+    pausePulseUntil.current = Date.now() + 15000;
+
+    // Hanya kata sandi yang diubah; ID/email, role, dan desaId terkunci
+    const updatedUser: User = {
+      ...liveTarget,
+      password: newPw,
+    };
+    const updatedUsersList = users.map((u) => (u.id === currentUser.id ? updatedUser : u));
+    setUsers(updatedUsersList);
+    safeLocalStorageSetItem(STORAGE_KEYS.USERS, JSON.stringify(updatedUsersList));
+
+    setCurrentUser(updatedUser);
+    const savedSess = localStorage.getItem(STORAGE_KEYS.AUTH_SESSION);
+    if (savedSess) {
+      try {
+        const sess: AuthSession = JSON.parse(savedSess);
+        sess.user = updatedUser;
+        safeLocalStorageSetItem(STORAGE_KEYS.AUTH_SESSION, JSON.stringify(sess));
+      } catch {
+        // ignore
+      }
+    }
+
+    syncManager.broadcastChange({
+      version: 2,
+      timestamp: new Date().toISOString(),
+      senderId: 'client',
+      asets,
+      verifikasiList,
+      pengesahanList,
+      desas,
+      users: updatedUsersList,
+      kecamatanProfile,
+    });
+
+    const syncRes = await updateUserPasswordOnCpanel(
+      currentUser.id,
+      oldPw,
+      newPw,
+      liveTarget,
+      updatedUsersList
+    );
+
+    if (!syncRes.success && syncRes.message && syncRes.message.toLowerCase().includes('tidak sesuai')) {
+      return { success: false, message: syncRes.message };
+    }
+
+    return {
+      success: true,
+      cpanelSynced: syncRes.success,
+      message: syncRes.success
+        ? 'Kata sandi berhasil diperbarui dan tersimpan ke server (ID/Email tetap terkunci).'
+        : 'Kata sandi berhasil diperbarui di perangkat ini.',
+    };
+  };
+
+  const updateOwnPhoto = async (
+    fotoPetugas: string
+  ): Promise<{ success: boolean; cpanelSynced?: boolean; message?: string }> => {
+    if (!currentUser) {
+      return { success: false, message: 'Silakan login terlebih dahulu.' };
+    }
+    if (currentUser.role === 'inspektorat') {
+      return { success: false, message: 'Akun Inspektorat/Pemantau hanya memiliki akses melihat data.' };
+    }
+
+    const cleanPhoto = (fotoPetugas || '').trim();
+    const liveTarget = users.find((u) => u.id === currentUser.id) || currentUser;
+    pausePulseUntil.current = Date.now() + 15000;
+
+    const updatedUser: User = {
+      ...liveTarget,
+      fotoPetugas: cleanPhoto,
+    };
+    const updatedUsersList = users.map((u) => (u.id === currentUser.id ? updatedUser : u));
+    setUsers(updatedUsersList);
+    safeLocalStorageSetItem(STORAGE_KEYS.USERS, JSON.stringify(updatedUsersList));
+
+    setCurrentUser(updatedUser);
+    const savedSess = localStorage.getItem(STORAGE_KEYS.AUTH_SESSION);
+    if (savedSess) {
+      try {
+        const sess: AuthSession = JSON.parse(savedSess);
+        sess.user = updatedUser;
+        safeLocalStorageSetItem(STORAGE_KEYS.AUTH_SESSION, JSON.stringify(sess));
+      } catch {
+        // ignore
+      }
+    }
+
+    syncManager.broadcastChange({
+      version: 2,
+      timestamp: new Date().toISOString(),
+      senderId: 'client',
+      asets,
+      verifikasiList,
+      pengesahanList,
+      desas,
+      users: updatedUsersList,
+      kecamatanProfile,
+    });
+
+    const syncRes = await updateUserPhotoOnCpanel(
+      currentUser.id,
+      cleanPhoto,
+      liveTarget,
+      updatedUsersList
+    );
+
+    // If cPanel returned a saved /uploads/foto-petugas/... URL, adopt it for lightweight storage
+    if (syncRes.success && syncRes.user && typeof syncRes.user.fotoPetugas === 'string') {
+      const serverPhoto = syncRes.user.fotoPetugas;
+      const finalUser: User = { ...updatedUser, fotoPetugas: serverPhoto };
+      const finalList = updatedUsersList.map((u) => (u.id === currentUser.id ? finalUser : u));
+      setUsers(finalList);
+      safeLocalStorageSetItem(STORAGE_KEYS.USERS, JSON.stringify(finalList));
+      setCurrentUser(finalUser);
+      const savedSess2 = localStorage.getItem(STORAGE_KEYS.AUTH_SESSION);
+      if (savedSess2) {
+        try {
+          const sess: AuthSession = JSON.parse(savedSess2);
+          sess.user = finalUser;
+          safeLocalStorageSetItem(STORAGE_KEYS.AUTH_SESSION, JSON.stringify(sess));
+        } catch {}
+      }
+    }
+
+    return {
+      success: true,
+      cpanelSynced: syncRes.success,
+      message: cleanPhoto
+        ? syncRes.success
+          ? 'Foto petugas penginput berhasil disimpan dan disinkronkan ke server.'
+          : 'Foto petugas penginput berhasil diperbarui di perangkat ini.'
+        : 'Foto petugas penginput berhasil dihapus.',
+    };
   };
 
   const deleteUser = (id: string) => {
@@ -1835,6 +2339,155 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       message: isLocked ? 'Foto aset berhasil diperbarui.' : 'Data aset berhasil diperbarui.',
     };
   };
+
+  const ubahStatusAsetDisahkan = useCallback(
+    async (
+      asetId: string,
+      payload: {
+        kondisiBaru: KondisiAset;
+        nomorKeputusanKades: string;
+        fotoKeputusanMusdes: string;
+        fotoTerkiniAset: string;
+        catatan?: string;
+      }
+    ): Promise<{ success: boolean; message: string; cpanelSynced?: boolean }> => {
+      if (!currentUser || currentUser.role === 'inspektorat') {
+        return {
+          success: false,
+          message: 'Akun Inspektorat/Pemantau hanya memiliki akses melihat data dan tidak dapat mengubah status aset.',
+        };
+      }
+
+      const basePool = asetsRef.current.length > 0 ? asetsRef.current : asets;
+      const existing = basePool.find((a) => a.id === asetId);
+      if (!existing) {
+        return { success: false, message: 'Data aset tidak ditemukan.' };
+      }
+
+      if (existing.status === 'terhapus' || existing.status === 'mutasi_diajukan' || existing.status === 'terhapus_diajukan') {
+        return {
+          success: false,
+          message: 'Aset yang sedang dalam proses mutasi/penghapusan atau sudah terhapus tidak dapat diubah statusnya.',
+        };
+      }
+
+      if (!isAsetLockedByVerification(existing, verifikasiList, pengesahanList)) {
+        return {
+          success: false,
+          message: 'Perubahan status dengan Keputusan Kepala Desa & Rapat Musdes berlaku khusus untuk aset yang sudah diverifikasi/disahkan.',
+        };
+      }
+
+      const nomorSKKades = (payload.nomorKeputusanKades || '').trim();
+      const fotoMusdes = (payload.fotoKeputusanMusdes || '').trim();
+      const fotoTerkini = (payload.fotoTerkiniAset || '').trim();
+      if (!nomorSKKades) {
+        return {
+          success: false,
+          message: 'Persyaratan wajib: Nomor Keputusan Kepala Desa harus diisi.',
+        };
+      }
+      if (!fotoMusdes) {
+        return {
+          success: false,
+          message: 'Persyaratan wajib: Foto Keputusan Rapat Musyawarah Desa tentang perubahan aset desa harus diunggah.',
+        };
+      }
+      if (!fotoTerkini) {
+        return {
+          success: false,
+          message: 'Persyaratan wajib: Foto Terkini Aset harus diunggah.',
+        };
+      }
+      if (payload.kondisiBaru === existing.kondisi) {
+        return {
+          success: false,
+          message: `Kondisi aset saat ini sudah "${existing.kondisi}". Pilih kondisi baru yang berbeda.`,
+        };
+      }
+
+      const now = new Date().toISOString();
+      pausePulseUntil.current = Date.now() + 15000;
+
+      const entry: RiwayatPerubahanStatusAset = {
+        id: `rps-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        tanggalPerubahan: now,
+        kondisiSebelumnya: existing.kondisi,
+        kondisiBaru: payload.kondisiBaru,
+        nomorKeputusanKades: nomorSKKades,
+        fotoKeputusanMusdes: fotoMusdes,
+        fotoTerkiniAset: fotoTerkini,
+        catatan: payload.catatan?.trim() || undefined,
+        diubahOleh: currentUser.name || 'Operator',
+      };
+
+      const cleanPrevKet = (existing.keterangan || '').trim();
+      const statusNote = `Perubahan Status Kondisi menjadi ${payload.kondisiBaru} (Kep. Kades No. ${nomorSKKades}, Musdes ${formatTanggalIndonesia(now)})`;
+      const nextKeterangan = cleanPrevKet ? `${cleanPrevKet} | ${statusNote}` : statusNote;
+
+      const updatedTarget: Aset = {
+        ...existing,
+        kondisi: payload.kondisiBaru,
+        keterangan: nextKeterangan,
+        riwayatPerubahanStatus: [entry, ...(existing.riwayatPerubahanStatus || [])],
+        updatedAt: now,
+      };
+
+      const nextList = basePool.map((a) => (a.id === asetId ? updatedTarget : a));
+      asetsRef.current = nextList;
+      setAsets(nextList);
+      persistAsetsSafely(nextList);
+      saveAsetsToIndexedDB(nextList).catch(() => {});
+
+      syncManager.broadcastAsetUpdate(updatedTarget);
+      syncManager.broadcastChange({
+        version: 2,
+        timestamp: now,
+        senderId: 'client',
+        asets: nextList,
+        verifikasiList,
+        pengesahanList,
+        desas,
+        users,
+        kecamatanProfile,
+      });
+
+      let cpanelSynced = false;
+      try {
+        cpanelSynced = await saveAsetToCpanel(updatedTarget);
+        if (!cpanelSynced) {
+          markPendingSyncIds([updatedTarget.id]);
+          setIsServerConnected(false);
+        } else {
+          markPendingSyncIds([], [updatedTarget.id]);
+          setIsServerConnected(true);
+          setLastSyncTime(new Date());
+        }
+      } catch {
+        markPendingSyncIds([updatedTarget.id]);
+        setIsServerConnected(false);
+      }
+
+      return {
+        success: true,
+        cpanelSynced,
+        message: cpanelSynced
+          ? `Status/kondisi aset "${existing.namaAset}" berhasil diubah menjadi ${payload.kondisiBaru} (Kep. Kades No. ${nomorSKKades}) dan tersimpan ke server.`
+          : `Status/kondisi aset "${existing.namaAset}" berhasil diubah menjadi ${payload.kondisiBaru} secara lokal dan akan otomatis tersinkron ke server.`,
+      };
+    },
+    [
+      currentUser,
+      asets,
+      verifikasiList,
+      pengesahanList,
+      desas,
+      users,
+      kecamatanProfile,
+      persistAsetsSafely,
+      markPendingSyncIds,
+    ]
+  );
 
   const perbaikiSemuaNomorRegister = useCallback(async (): Promise<{ fixedCount: number; message: string }> => {
     if (!currentUser || (currentUser.role !== 'super_admin' && currentUser.role !== 'admin_kecamatan')) {
@@ -3223,6 +3876,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         firestoreQuotaDetail,
         checkFirestoreQuotaStatus,
         announcements,
+        visibleAnnouncements,
         sendAnnouncement,
         deleteAnnouncement,
         markAnnouncementAsRead,
@@ -3232,10 +3886,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         switchUser,
         addUser,
         updateUser,
+        changeOwnPassword,
+        updateOwnPhoto,
         deleteUser,
         addAset,
         addAsetBatch,
         updateAset,
+        ubahStatusAsetDisahkan,
         deleteAset,
         deleteAllAsetsByDesa,
         perbaikiSemuaNomorRegister,

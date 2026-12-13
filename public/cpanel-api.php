@@ -50,6 +50,8 @@ if (!file_exists($dbFile)) {
         'users' => [],
         'verifikasiList' => [],
         'pengesahanList' => [],
+        'announcements' => [],
+        'deletedAnnouncementIds' => [],
         'kecamatanProfile' => [
             'namaKecamatan' => 'KECAMATAN SIROMBU',
             'kabupaten' => 'PEMERINTAH KABUPATEN NIAS BARAT',
@@ -174,6 +176,54 @@ function savePhotoFile($b64_str, $folder, $prefix) {
         return '/uploads/' . $folder . '/' . $filename;
     }
     return $b64_str;
+}
+
+function processRiwayatPerubahanStatusPhp(&$item, $orig = null) {
+    $mergedById = [];
+    if (is_array($orig) && isset($orig['riwayatPerubahanStatus']) && is_array($orig['riwayatPerubahanStatus'])) {
+        foreach ($orig['riwayatPerubahanStatus'] as $or) {
+            if (is_array($or) && !empty($or['id'])) {
+                $mergedById[$or['id']] = $or;
+            }
+        }
+    }
+    if (isset($item['riwayatPerubahanStatus']) && is_array($item['riwayatPerubahanStatus'])) {
+        foreach ($item['riwayatPerubahanStatus'] as $idx => $r) {
+            if (!is_array($r) || empty($r['id'])) continue;
+            if (!empty($r['fotoKeputusanMusdes']) && is_string($r['fotoKeputusanMusdes'])) {
+                $r['fotoKeputusanMusdes'] = savePhotoFile($r['fotoKeputusanMusdes'], 'foto-musdes', ($item['id'] ?? 'aset') . '_musdes_' . $idx);
+            } else if (isset($mergedById[$r['id']]['fotoKeputusanMusdes']) && !empty($mergedById[$r['id']]['fotoKeputusanMusdes'])) {
+                $r['fotoKeputusanMusdes'] = $mergedById[$r['id']]['fotoKeputusanMusdes'];
+            }
+            if (!empty($r['fotoTerkiniAset']) && is_string($r['fotoTerkiniAset'])) {
+                $r['fotoTerkiniAset'] = savePhotoFile($r['fotoTerkiniAset'], 'foto-aset', ($item['id'] ?? 'aset') . '_terkini_' . $idx);
+            } else if (isset($mergedById[$r['id']]['fotoTerkiniAset']) && !empty($mergedById[$r['id']]['fotoTerkiniAset'])) {
+                $r['fotoTerkiniAset'] = $mergedById[$r['id']]['fotoTerkiniAset'];
+            }
+            $mergedById[$r['id']] = $r;
+        }
+        $list = array_values($mergedById);
+        usort($list, function($a, $b) {
+            return strtotime($b['tanggalPerubahan'] ?? '1970-01-01') <=> strtotime($a['tanggalPerubahan'] ?? '1970-01-01');
+        });
+        $item['riwayatPerubahanStatus'] = $list;
+    } else if (!empty($mergedById)) {
+        $list = array_values($mergedById);
+        usort($list, function($a, $b) {
+            return strtotime($b['tanggalPerubahan'] ?? '1970-01-01') <=> strtotime($a['tanggalPerubahan'] ?? '1970-01-01');
+        });
+        $item['riwayatPerubahanStatus'] = $list;
+    }
+}
+
+function processUsersPhotosPhp(&$usersList) {
+    if (!is_array($usersList)) return;
+    foreach ($usersList as $idx => $u) {
+        if (!is_array($u)) continue;
+        if (!empty($u['fotoPetugas']) && is_string($u['fotoPetugas'])) {
+            $usersList[$idx]['fotoPetugas'] = savePhotoFile($u['fotoPetugas'], 'foto-petugas', ($u['id'] ?? 'user') . '_petugas');
+        }
+    }
 }
 
 function getKlasifikasiPrefixPhp($klasifikasi) {
@@ -369,6 +419,8 @@ switch ($action) {
             'activeAset' => $active,
             'deletedCount' => count($db['deletedIds'] ?? []),
             'pendingVerifikasi' => $pending,
+            'announcementCount' => count($db['announcements'] ?? []),
+            'announcementUpdatedAt' => $db['announcementUpdatedAt'] ?? ($db['updatedAt'] ?? date('c')),
             'updatedAt' => $db['updatedAt'] ?? date('c'),
             'timestamp' => date('c')
         ]);
@@ -518,7 +570,11 @@ switch ($action) {
 
                     if ($origTime > $incTime && empty($ia['batalPengesahan'])) {
                         // Server has strictly newer edit; only fill missing media/verified upgrade
+                        processRiwayatPerubahanStatusPhp($ia, $orig);
                         $merged = array_merge($ia, $orig);
+                        if (!empty($ia['riwayatPerubahanStatus'])) {
+                            $merged['riwayatPerubahanStatus'] = $ia['riwayatPerubahanStatus'];
+                        }
                         if (($ia['statusVerifikasi'] ?? '') === 'sudah_diverifikasi' && ($orig['statusVerifikasi'] ?? '') !== 'sudah_diverifikasi') {
                             $merged['statusVerifikasi'] = 'sudah_diverifikasi';
                             $merged['diverifikasiOleh'] = $ia['diverifikasiOleh'] ?? ($orig['diverifikasiOleh'] ?? '');
@@ -528,6 +584,7 @@ switch ($action) {
                         }
                         $mergedMap[$id] = $merged;
                     } else {
+                        processRiwayatPerubahanStatusPhp($ia, $orig);
                         $merged = array_merge($orig, $ia);
                         if (($ia['statusVerifikasi'] ?? '') === 'sedang_diproses' && !empty($ia['batalPengesahan'])) {
                             unset($merged['nomorSKVerifikasi'], $merged['diverifikasiOleh'], $merged['tanggalVerifikasi'], $merged['catatanVerifikasi'], $merged['batalPengesahan']);
@@ -537,6 +594,7 @@ switch ($action) {
                 } else {
                     if (empty($ia['createdAt'])) $ia['createdAt'] = $nowIso;
                     if (empty($ia['updatedAt'])) $ia['updatedAt'] = $nowIso;
+                    processRiwayatPerubahanStatusPhp($ia, null);
                     $mergedMap[$id] = $ia;
                 }
             }
@@ -550,6 +608,7 @@ switch ($action) {
             enforceUniqueNomorRegistersPhp($db['asets'], $db['desas'] ?? []);
         }
         if (isset($payload['users']) && is_array($payload['users'])) {
+            processUsersPhotosPhp($payload['users']);
             $db['users'] = $payload['users'];
         }
         if (isset($payload['verifikasiList']) && is_array($payload['verifikasiList'])) {
@@ -560,6 +619,19 @@ switch ($action) {
         }
         if (isset($payload['kecamatanProfile'])) {
             $db['kecamatanProfile'] = $payload['kecamatanProfile'];
+        }
+        $deletedAnnIds = isset($db['deletedAnnouncementIds']) && is_array($db['deletedAnnouncementIds'])
+            ? $db['deletedAnnouncementIds']
+            : [];
+        if (isset($payload['deletedAnnouncementIds']) && is_array($payload['deletedAnnouncementIds'])) {
+            $deletedAnnIds = array_values(array_unique(array_merge($deletedAnnIds, $payload['deletedAnnouncementIds'])));
+            $db['deletedAnnouncementIds'] = $deletedAnnIds;
+        }
+        if (isset($payload['announcements']) && is_array($payload['announcements'])) {
+            $db['announcements'] = array_values(array_filter($payload['announcements'], function($a) use ($deletedAnnIds) {
+                return is_array($a) && !empty($a['id']) && !in_array($a['id'], $deletedAnnIds);
+            }));
+            $db['announcementUpdatedAt'] = date('c');
         }
 
         saveDatabase($dbFile, $db);
@@ -629,6 +701,7 @@ switch ($action) {
                 if (empty($item['updatedAt'])) $item['updatedAt'] = $nowIso;
                 if (empty($item['fotoAset']) && !empty($orig['fotoAset'])) $item['fotoAset'] = $orig['fotoAset'];
                 if (empty($item['fotoBast']) && !empty($orig['fotoBast'])) $item['fotoBast'] = $orig['fotoBast'];
+                processRiwayatPerubahanStatusPhp($item, $orig);
                 $merged = array_merge($orig, $item);
                 if (($item['statusVerifikasi'] ?? '') === 'sedang_diproses') {
                     unset($merged['nomorSKVerifikasi'], $merged['diverifikasiOleh'], $merged['tanggalVerifikasi'], $merged['catatanVerifikasi'], $merged['batalPengesahan']);
@@ -638,6 +711,7 @@ switch ($action) {
             } else {
                 if (empty($item['createdAt'])) $item['createdAt'] = $nowIso;
                 if (empty($item['updatedAt'])) $item['updatedAt'] = $nowIso;
+                processRiwayatPerubahanStatusPhp($item, null);
                 array_unshift($existing, $item);
                 // Re-index map after unshift
                 $map = [];
@@ -650,7 +724,10 @@ switch ($action) {
 
         if (isset($d['desas']) && is_array($d['desas'])) $db['desas'] = $d['desas'];
         enforceUniqueNomorRegistersPhp($db['asets'], $db['desas'] ?? []);
-        if (isset($d['users']) && is_array($d['users'])) $db['users'] = $d['users'];
+        if (isset($d['users']) && is_array($d['users'])) {
+            processUsersPhotosPhp($d['users']);
+            $db['users'] = $d['users'];
+        }
         if (isset($d['verifikasiList']) && is_array($d['verifikasiList'])) $db['verifikasiList'] = $d['verifikasiList'];
         if (isset($d['pengesahanList']) && is_array($d['pengesahanList'])) $db['pengesahanList'] = $d['pengesahanList'];
         if (isset($d['kecamatanProfile'])) $db['kecamatanProfile'] = $d['kecamatanProfile'];
@@ -740,6 +817,7 @@ switch ($action) {
         if ($found) {
             foreach ($asets as $i => $a) {
                 if ($a['id'] === $item['id']) {
+                    processRiwayatPerubahanStatusPhp($item, $a);
                     // Timpa data lama secara presisi dengan data editan terbaru
                     $merged = array_merge($a, $item);
                     if (($item['statusVerifikasi'] ?? '') === 'sedang_diproses') {
@@ -751,6 +829,7 @@ switch ($action) {
                 }
             }
         } else {
+            processRiwayatPerubahanStatusPhp($item, null);
             array_unshift($asets, $item);
         }
 
@@ -927,6 +1006,224 @@ switch ($action) {
             'deletedCount' => count($removedIds),
             'deletedIds' => $removedIds,
             'totalAset' => count($newAsets)
+        ]);
+        break;
+
+    case 'save_announcement':
+        if ($method !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+            exit;
+        }
+        $raw = file_get_contents('php://input');
+        $ann = json_decode($raw, true);
+        if (!$ann || !is_array($ann) || empty($ann['message'])) {
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'Isi pesan siaran wajib diisi']);
+            exit;
+        }
+        $lockFp = acquireDbLock($dbFile);
+        $db = getDatabase($dbFile) ?: [];
+        $annId = !empty($ann['id']) ? (string)$ann['id'] : ('ann-' . time() . '-' . substr(md5(uniqid()), 0, 5));
+        $newAnn = [
+            'id' => $annId,
+            'title' => !empty($ann['title']) ? (string)$ann['title'] : 'Pemberitahuan Penting SIPADES',
+            'message' => (string)$ann['message'],
+            'senderName' => !empty($ann['senderName']) ? (string)$ann['senderName'] : 'Super Admin Sirombu',
+            'createdAt' => !empty($ann['createdAt']) ? (string)$ann['createdAt'] : date('c'),
+            'priority' => !empty($ann['priority']) ? (string)$ann['priority'] : 'warning',
+            'active' => isset($ann['active']) ? (bool)$ann['active'] : true,
+            'targetAudience' => !empty($ann['targetAudience']) ? (string)$ann['targetAudience'] : 'all'
+        ];
+
+        $deletedAnnIds = isset($db['deletedAnnouncementIds']) && is_array($db['deletedAnnouncementIds'])
+            ? array_values(array_filter($db['deletedAnnouncementIds'], function($did) use ($annId) { return $did !== $annId; }))
+            : [];
+        $existingAnns = isset($db['announcements']) && is_array($db['announcements']) ? $db['announcements'] : [];
+        $filteredAnns = array_values(array_filter($existingAnns, function($a) use ($annId, $deletedAnnIds) {
+            return is_array($a) && !empty($a['id']) && $a['id'] !== $annId && !in_array($a['id'], $deletedAnnIds);
+        }));
+        array_unshift($filteredAnns, $newAnn);
+
+        $db['announcements'] = $filteredAnns;
+        $db['deletedAnnouncementIds'] = $deletedAnnIds;
+        $db['announcementUpdatedAt'] = date('c');
+        saveDatabase($dbFile, $db);
+        releaseDbLock($lockFp);
+        echo json_encode([
+            'status' => 'success',
+            'message' => 'Pesan siaran berhasil disimpan dan disebarkan ke seluruh pengguna',
+            'announcement' => $newAnn,
+            'announcements' => $filteredAnns
+        ]);
+        break;
+
+    case 'delete_announcement':
+        if ($method !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+            exit;
+        }
+        $raw = file_get_contents('php://input');
+        $body = json_decode($raw, true);
+        $annId = isset($_GET['id']) ? trim((string)$_GET['id']) : trim((string)($body['id'] ?? ''));
+        if (!$annId) {
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'ID pesan diperlukan']);
+            exit;
+        }
+        $lockFp = acquireDbLock($dbFile);
+        $db = getDatabase($dbFile) ?: [];
+        $deletedAnnIds = isset($db['deletedAnnouncementIds']) && is_array($db['deletedAnnouncementIds'])
+            ? $db['deletedAnnouncementIds']
+            : [];
+        if (!in_array($annId, $deletedAnnIds)) {
+            $deletedAnnIds[] = $annId;
+        }
+        $existingAnns = isset($db['announcements']) && is_array($db['announcements']) ? $db['announcements'] : [];
+        $remainingAnns = array_values(array_filter($existingAnns, function($a) use ($annId, $deletedAnnIds) {
+            return is_array($a) && !empty($a['id']) && $a['id'] !== $annId && !in_array($a['id'], $deletedAnnIds);
+        }));
+
+        $db['announcements'] = $remainingAnns;
+        $db['deletedAnnouncementIds'] = $deletedAnnIds;
+        $db['announcementUpdatedAt'] = date('c');
+        saveDatabase($dbFile, $db);
+        releaseDbLock($lockFp);
+        echo json_encode([
+            'status' => 'success',
+            'message' => 'Pesan siaran berhasil dicabut / dihapus permanen',
+            'id' => $annId,
+            'announcements' => $remainingAnns
+        ]);
+        break;
+
+    case 'update_user_password':
+        if ($method !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+            exit;
+        }
+        $raw = file_get_contents('php://input');
+        $body = json_decode($raw, true);
+        $userId = trim((string)($body['userId'] ?? ''));
+        $oldPassword = trim((string)($body['oldPassword'] ?? ''));
+        $newPassword = trim((string)($body['newPassword'] ?? ''));
+        if (!$userId || !$oldPassword || strlen($newPassword) < 4) {
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'ID pengguna, kata sandi lama, dan kata sandi baru (minimal 4 karakter) wajib diisi']);
+            exit;
+        }
+        $lockFp = acquireDbLock($dbFile);
+        $db = getDatabase($dbFile) ?: [];
+        $usersList = isset($db['users']) && is_array($db['users']) ? $db['users'] : [];
+        $foundIdx = -1;
+        foreach ($usersList as $idx => $u) {
+            if (is_array($u) && ($u['id'] ?? '') === $userId) {
+                $foundIdx = $idx;
+                break;
+            }
+        }
+        if ($foundIdx < 0) {
+            // If cPanel users list is empty/uninitialized or doesn't include this user yet, accept fallbackUser only if provided cleanly
+            $fallbackUser = isset($body['fallbackUser']) && is_array($body['fallbackUser']) ? $body['fallbackUser'] : null;
+            if ($fallbackUser && ($fallbackUser['id'] ?? '') === $userId && ($fallbackUser['role'] ?? '') !== 'inspektorat') {
+                if (trim((string)($fallbackUser['password'] ?? '')) !== $oldPassword) {
+                    releaseDbLock($lockFp);
+                    http_response_code(403);
+                    echo json_encode(['status' => 'error', 'message' => 'Kata sandi lama tidak sesuai']);
+                    exit;
+                }
+                $fallbackUser['password'] = $newPassword;
+                $usersList[] = $fallbackUser;
+                $foundIdx = count($usersList) - 1;
+            } else {
+                releaseDbLock($lockFp);
+                http_response_code(404);
+                echo json_encode(['status' => 'error', 'code' => 'USER_NOT_FOUND', 'message' => 'Akun pengguna belum tersimpan di server']);
+                exit;
+            }
+        } else {
+            $targetUser = $usersList[$foundIdx];
+            if (($targetUser['role'] ?? '') === 'inspektorat') {
+                releaseDbLock($lockFp);
+                http_response_code(403);
+                echo json_encode(['status' => 'error', 'message' => 'Akun Inspektorat tidak diizinkan mengubah data']);
+                exit;
+            }
+            if (trim((string)($targetUser['password'] ?? '')) !== $oldPassword) {
+                releaseDbLock($lockFp);
+                http_response_code(403);
+                echo json_encode(['status' => 'error', 'message' => 'Kata sandi lama tidak sesuai']);
+                exit;
+            }
+            // Hanya perbarui kata sandi; email, role, dan desaId terkunci
+            $usersList[$foundIdx]['password'] = $newPassword;
+        }
+        $db['users'] = $usersList;
+        saveDatabase($dbFile, $db);
+        releaseDbLock($lockFp);
+        echo json_encode([
+            'status' => 'success',
+            'message' => 'Kata sandi berhasil diperbarui dan tersinkronisasi ke cPanel',
+            'user' => $usersList[$foundIdx]
+        ]);
+        break;
+
+    case 'update_user_photo':
+        if ($method !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+            exit;
+        }
+        $raw = file_get_contents('php://input');
+        $body = json_decode($raw, true);
+        $userId = trim((string)($body['userId'] ?? ''));
+        $fotoPetugas = isset($body['fotoPetugas']) && is_string($body['fotoPetugas']) ? trim($body['fotoPetugas']) : '';
+        if (!$userId) {
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'ID pengguna wajib diisi']);
+            exit;
+        }
+        $lockFp = acquireDbLock($dbFile);
+        $db = getDatabase($dbFile) ?: [];
+        $usersList = isset($db['users']) && is_array($db['users']) ? $db['users'] : [];
+        $foundIdx = -1;
+        foreach ($usersList as $idx => $u) {
+            if (is_array($u) && ($u['id'] ?? '') === $userId) {
+                $foundIdx = $idx;
+                break;
+            }
+        }
+        $savedPhoto = !empty($fotoPetugas) ? savePhotoFile($fotoPetugas, 'foto-petugas', $userId . '_petugas') : '';
+        if ($foundIdx < 0) {
+            $fallbackUser = isset($body['fallbackUser']) && is_array($body['fallbackUser']) ? $body['fallbackUser'] : null;
+            if ($fallbackUser && ($fallbackUser['id'] ?? '') === $userId && ($fallbackUser['role'] ?? '') !== 'inspektorat') {
+                $fallbackUser['fotoPetugas'] = $savedPhoto;
+                $usersList[] = $fallbackUser;
+                $foundIdx = count($usersList) - 1;
+            } else {
+                releaseDbLock($lockFp);
+                http_response_code(404);
+                echo json_encode(['status' => 'error', 'code' => 'USER_NOT_FOUND', 'message' => 'Akun pengguna belum tersimpan di server']);
+                exit;
+            }
+        } else {
+            if (($usersList[$foundIdx]['role'] ?? '') === 'inspektorat') {
+                releaseDbLock($lockFp);
+                http_response_code(403);
+                echo json_encode(['status' => 'error', 'message' => 'Akun Inspektorat tidak diizinkan mengubah data']);
+                exit;
+            }
+            $usersList[$foundIdx]['fotoPetugas'] = $savedPhoto;
+        }
+        $db['users'] = $usersList;
+        saveDatabase($dbFile, $db);
+        releaseDbLock($lockFp);
+        echo json_encode([
+            'status' => 'success',
+            'message' => 'Foto petugas berhasil diperbarui di cPanel',
+            'user' => $usersList[$foundIdx]
         ]);
         break;
 

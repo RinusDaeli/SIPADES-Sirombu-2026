@@ -50,7 +50,7 @@ export const DashboardView: React.FC = () => {
     setSelectedDesaFilter,
     currentUser,
     setActiveTab,
-    announcements,
+    visibleAnnouncements,
     unreadAnnouncementCount,
     verifikasiAset,
     verifikasiSemuaAsetPending,
@@ -250,11 +250,13 @@ export const DashboardView: React.FC = () => {
   // 3. Data Kondisi Barang (Untuk Pie Chart Desa & Admin)
   const countBaik = useMemo(() => activeAsets.filter((a) => a.kondisi === 'Baik').length, [activeAsets]);
   const countRingan = useMemo(() => activeAsets.filter((a) => a.kondisi === 'Rusak Ringan').length, [activeAsets]);
+  const countSedang = useMemo(() => activeAsets.filter((a) => a.kondisi === 'Rusak Sedang').length, [activeAsets]);
   const countBerat = useMemo(() => activeAsets.filter((a) => a.kondisi === 'Rusak Berat').length, [activeAsets]);
 
   const pieKondisiData: PieChartItem[] = useMemo(() => {
     const baik = activeAsets.filter((a) => a.kondisi === 'Baik');
     const ringan = activeAsets.filter((a) => a.kondisi === 'Rusak Ringan');
+    const sedang = activeAsets.filter((a) => a.kondisi === 'Rusak Sedang');
     const berat = activeAsets.filter((a) => a.kondisi === 'Rusak Berat');
 
     return [
@@ -275,6 +277,14 @@ export const DashboardView: React.FC = () => {
         description: 'Perlu servis & pemeliharaan ringan',
       },
       {
+        id: 'kondisi-sedang',
+        label: 'Rusak Sedang',
+        value: sedang.length,
+        secondaryValue: sedang.reduce((s, a) => s + (a.nilaiPerolehan || 0), 0),
+        color: '#ea580c',
+        description: 'Perlu perbaikan menengah / penggantian komponen',
+      },
+      {
         id: 'kondisi-berat',
         label: 'Rusak Berat',
         value: berat.length,
@@ -285,7 +295,7 @@ export const DashboardView: React.FC = () => {
     ].filter((k) => k.value > 0 || totalUnit === 0);
   }, [activeAsets, totalUnit]);
 
-  const keteranganKondisi = `Baik ${countBaik} Unit, Rusak Ringan ${countRingan} Unit, Rusak Berat ${countBerat} Unit`;
+  const keteranganKondisi = `Baik ${countBaik} Unit, Rusak Ringan ${countRingan} Unit, Rusak Sedang ${countSedang} Unit, Rusak Berat ${countBerat} Unit`;
 
   return (
     <div className="space-y-6">
@@ -338,7 +348,7 @@ export const DashboardView: React.FC = () => {
           )}
 
           {/* Tombol Lonceng Pesan Berkedip (Isi pesan tersembunyi sampai diklik) */}
-          {announcements.length > 0 && (
+          {visibleAnnouncements.length > 0 && (
             <button
               type="button"
               onClick={() => setShowAnnounceModal(true)}
@@ -573,6 +583,12 @@ export const DashboardView: React.FC = () => {
                         <span className="w-2 h-2 rounded-full bg-amber-500" />
                         Rusak Ringan {countRingan} Unit
                       </span>
+                      {countSedang > 0 && (
+                        <span className="inline-flex items-center gap-1.5 text-orange-400">
+                          <span className="w-2 h-2 rounded-full bg-orange-500" />
+                          Rusak Sedang {countSedang} Unit
+                        </span>
+                      )}
                       <span className="inline-flex items-center gap-1.5 text-rose-400">
                         <span className="w-2 h-2 rounded-full bg-rose-500" />
                         Rusak Berat {countBerat} Unit
@@ -641,6 +657,12 @@ export const DashboardView: React.FC = () => {
                         <span className="w-2 h-2 rounded-full bg-amber-500" />
                         Rusak Ringan {countRingan} Unit
                       </span>
+                      {countSedang > 0 && (
+                        <span className="inline-flex items-center gap-1.5 text-orange-400">
+                          <span className="w-2 h-2 rounded-full bg-orange-500" />
+                          Rusak Sedang {countSedang} Unit
+                        </span>
+                      )}
                       <span className="inline-flex items-center gap-1.5 text-rose-400">
                         <span className="w-2 h-2 rounded-full bg-rose-500" />
                         Rusak Berat {countBerat} Unit
@@ -1036,6 +1058,8 @@ export const DashboardView: React.FC = () => {
                               ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
                               : aset.kondisi === 'Rusak Ringan'
                               ? 'bg-amber-950/80 border-amber-500/40 text-amber-300'
+                              : aset.kondisi === 'Rusak Sedang'
+                              ? 'bg-orange-950/80 border-orange-500/40 text-orange-300'
                               : 'bg-rose-950/80 border-rose-500/40 text-rose-300'
                           }`}
                         >

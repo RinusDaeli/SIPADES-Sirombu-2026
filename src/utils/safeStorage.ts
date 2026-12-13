@@ -121,10 +121,32 @@ export function createLightweightAsets(asets: Aset[]): Aset[] {
       typeof a.fotoBast === 'string' && a.fotoBast.length > 0 && (a.fotoBast.startsWith('/uploads/') || a.fotoBast.startsWith('http') || a.fotoBast.length < 25000)
         ? a.fotoBast
         : undefined;
+    const lightRiwayat = Array.isArray(a.riwayatPerubahanStatus)
+      ? a.riwayatPerubahanStatus.map((r) => ({
+          ...r,
+          fotoKeputusanMusdes:
+            typeof r.fotoKeputusanMusdes === 'string' &&
+            r.fotoKeputusanMusdes.length > 0 &&
+            (r.fotoKeputusanMusdes.startsWith('/uploads/') ||
+              r.fotoKeputusanMusdes.startsWith('http') ||
+              r.fotoKeputusanMusdes.length < 25000)
+              ? r.fotoKeputusanMusdes
+              : '',
+          fotoTerkiniAset:
+            typeof r.fotoTerkiniAset === 'string' &&
+            r.fotoTerkiniAset.length > 0 &&
+            (r.fotoTerkiniAset.startsWith('/uploads/') ||
+              r.fotoTerkiniAset.startsWith('http') ||
+              r.fotoTerkiniAset.length < 25000)
+              ? r.fotoTerkiniAset
+              : '',
+        }))
+      : undefined;
     return {
       ...a,
       fotoAset: lightFotos,
       fotoBast: lightBast,
+      ...(lightRiwayat ? { riwayatPerubahanStatus: lightRiwayat } : {}),
     };
   });
 }

@@ -27,6 +27,8 @@ interface DatabaseSchema {
   desas: Desa[];
   kecamatanProfile: KecamatanProfile;
   announcements?: SystemAnnouncement[];
+  deletedAnnouncementIds?: string[];
+  announcementUpdatedAt?: string;
   selectedYear: number;
   deletedIds?: string[];
   updatedAt: string;
@@ -80,6 +82,8 @@ function loadDatabase(): DatabaseSchema {
         desas: loadedDesas,
         kecamatanProfile: parsed.kecamatanProfile || INITIAL_KECAMATAN_PROFILE,
         announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
+        deletedAnnouncementIds: Array.isArray(parsed.deletedAnnouncementIds) ? parsed.deletedAnnouncementIds : [],
+        announcementUpdatedAt: parsed.announcementUpdatedAt,
         selectedYear: typeof parsed.selectedYear === 'number' ? parsed.selectedYear : 0,
         deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : ['ast-1794407303430-0-85mzy'],
         updatedAt: parsed.updatedAt || new Date().toISOString(),
@@ -103,6 +107,7 @@ function loadDatabase(): DatabaseSchema {
     desas: INITIAL_DESA_LIST,
     kecamatanProfile: INITIAL_KECAMATAN_PROFILE,
     announcements: [],
+    deletedAnnouncementIds: [],
     selectedYear: 0,
     deletedIds: ['ast-1794407303430-0-85mzy'],
     updatedAt: new Date().toISOString(),
@@ -247,7 +252,37 @@ async function startServer() {
             fotoAset = exist.fotoAset;
           }
           let fotoBast = a.fotoBast || exist?.fotoBast || '';
-          map.set(a.id, { ...a, fotoAset: fotoAset || [], fotoBast });
+          const mergedRiwayatMap = new Map<string, any>();
+          if (Array.isArray(exist?.riwayatPerubahanStatus)) {
+            exist.riwayatPerubahanStatus.forEach((r: any) => {
+              if (r && r.id) mergedRiwayatMap.set(r.id, r);
+            });
+          }
+          if (Array.isArray(a.riwayatPerubahanStatus)) {
+            a.riwayatPerubahanStatus.forEach((r: any) => {
+              if (r && r.id) {
+                const prev = mergedRiwayatMap.get(r.id);
+                mergedRiwayatMap.set(r.id, {
+                  ...r,
+                  fotoKeputusanMusdes: r.fotoKeputusanMusdes || prev?.fotoKeputusanMusdes || '',
+                  fotoTerkiniAset: r.fotoTerkiniAset || prev?.fotoTerkiniAset || '',
+                });
+              }
+            });
+          }
+          const riwayatPerubahanStatus =
+            mergedRiwayatMap.size > 0
+              ? Array.from(mergedRiwayatMap.values()).sort(
+                  (x: any, y: any) =>
+                    new Date(y.tanggalPerubahan || 0).getTime() - new Date(x.tanggalPerubahan || 0).getTime()
+                )
+              : undefined;
+          map.set(a.id, {
+            ...a,
+            fotoAset: fotoAset || [],
+            fotoBast,
+            ...(riwayatPerubahanStatus ? { riwayatPerubahanStatus } : {}),
+          });
         }
       });
       dbState.asets = normalizeAsetRegisters(restoreMissingPhotos(Array.from(map.values())), dbState.desas).asets;
@@ -554,6 +589,8 @@ async function startServer() {
           activeAset: parsed.activeAset ?? parsed.totalAset ?? 0,
           deletedCount: parsed.deletedCount ?? 0,
           pendingVerifikasi: parsed.pendingVerifikasi ?? 0,
+          announcementCount: parsed.announcementCount ?? (dbState.announcements?.length || 0),
+          announcementUpdatedAt: parsed.announcementUpdatedAt ?? dbState.announcementUpdatedAt,
           updatedAt: parsed.updatedAt,
         });
       }
@@ -980,6 +1017,164 @@ async function startServer() {
     res.json({ success: true, user: dbState.users[idx] });
   });
 
+  // Self password change endpoint (khusus Admin Desa / pengguna non-inspektorat; email & role terkunci)
+  app.post('/api/users/change-password', async (req, res) => {
+    try {
+      const { userId, oldPassword, newPassword } = req.body || {};
+      const uid = String(userId || '').trim();
+      const oldPw = String(oldPassword || '').trim();
+      const newPw = String(newPassword || '').trim();
+
+      if (!uid || !oldPw || newPw.length < 4) {
+        return res.status(400).json({
+          success: false,
+          error: 'ID pengguna, kata sandi lama, dan kata sandi baru (minimal 4 karakter) wajib diisi',
+        });
+      }
+
+      const idx = dbState.users.findIndex((u) => u.id === uid);
+      if (idx === -1) {
+        return res.status(404).json({ success: false, error: 'Akun pengguna tidak ditemukan' });
+      }
+
+      const targetUser = dbState.users[idx];
+      if (targetUser.role === 'inspektorat') {
+        return res.status(403).json({ success: false, error: 'Akun Inspektorat hanya memiliki akses melihat data' });
+      }
+
+      if (String(targetUser.password || '').trim() !== oldPw) {
+        return res.status(403).json({ success: false, error: 'Kata sandi lama tidak cocok' });
+      }
+
+      // Hanya perbarui kata sandi; ID/email, role, dan desaId tidak dapat diubah
+      dbState.users[idx] = {
+        ...targetUser,
+        password: newPw,
+      };
+      saveDatabase(dbState);
+
+      let cpanelSynced = false;
+      try {
+        const cpRes = await callCpanelHttp(
+          '/cpanel-api.php?action=update_user_password',
+          'POST',
+          JSON.stringify({
+            userId: uid,
+            oldPassword: oldPw,
+            newPassword: newPw,
+            fallbackUser: targetUser,
+          }),
+          undefined,
+          20000
+        );
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(cpRes.body || '{}');
+        } catch {}
+
+        if (cpRes.statusCode === 200 && parsed?.status === 'success') {
+          cpanelSynced = true;
+        } else if (cpRes.statusCode === 404 || parsed?.code === 'USER_NOT_FOUND') {
+          const upRes = await callCpanelHttp(
+            '/cpanel-api.php?action=upload_all',
+            'POST',
+            JSON.stringify({ data: { users: dbState.users } }),
+            undefined,
+            25000
+          );
+          cpanelSynced = upRes.statusCode === 200;
+        }
+      } catch (e: any) {
+        console.warn('[cPanel Proxy update_user_password error]:', e.message);
+      }
+
+      return res.json({
+        success: true,
+        cpanelSynced,
+        user: dbState.users[idx],
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // Update operator profile photo (foto petugas penginput)
+  app.post('/api/users/update-photo', async (req, res) => {
+    try {
+      const { userId, fotoPetugas } = req.body || {};
+      const uid = String(userId || '').trim();
+      const photoStr = typeof fotoPetugas === 'string' ? fotoPetugas.trim() : '';
+
+      if (!uid) {
+        return res.status(400).json({ success: false, error: 'ID pengguna wajib diisi' });
+      }
+
+      const idx = dbState.users.findIndex((u) => u.id === uid);
+      if (idx === -1) {
+        return res.status(404).json({ success: false, error: 'Akun pengguna tidak ditemukan' });
+      }
+
+      const targetUser = dbState.users[idx];
+      if (targetUser.role === 'inspektorat') {
+        return res.status(403).json({ success: false, error: 'Akun Inspektorat hanya memiliki akses melihat data' });
+      }
+
+      dbState.users[idx] = {
+        ...targetUser,
+        fotoPetugas: photoStr,
+      };
+      saveDatabase(dbState);
+
+      let cpanelSynced = false;
+      let syncedUser = dbState.users[idx];
+      try {
+        const cpRes = await callCpanelHttp(
+          '/cpanel-api.php?action=update_user_photo',
+          'POST',
+          JSON.stringify({
+            userId: uid,
+            fotoPetugas: photoStr,
+            fallbackUser: targetUser,
+          }),
+          undefined,
+          20000
+        );
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(cpRes.body || '{}');
+        } catch {}
+
+        if (cpRes.statusCode === 200 && parsed?.status === 'success') {
+          cpanelSynced = true;
+          if (parsed.user && typeof parsed.user.fotoPetugas === 'string') {
+            dbState.users[idx] = { ...dbState.users[idx], fotoPetugas: parsed.user.fotoPetugas };
+            syncedUser = dbState.users[idx];
+            saveDatabase(dbState);
+          }
+        } else if (cpRes.statusCode === 404 || parsed?.code === 'USER_NOT_FOUND') {
+          const upRes = await callCpanelHttp(
+            '/cpanel-api.php?action=upload_all',
+            'POST',
+            JSON.stringify({ data: { users: dbState.users } }),
+            undefined,
+            25000
+          );
+          cpanelSynced = upRes.statusCode === 200;
+        }
+      } catch (e: any) {
+        console.warn('[cPanel Proxy update_user_photo error]:', e.message);
+      }
+
+      return res.json({
+        success: true,
+        cpanelSynced,
+        user: syncedUser,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
   app.delete('/api/users/:id', (req, res) => {
     const { id } = req.params;
     const { requestRole } = req.body;
@@ -1030,40 +1225,100 @@ async function startServer() {
     res.json(dbState.announcements || []);
   });
 
-  app.post('/api/announcements/create', (req, res) => {
-    const { title, message, priority, senderName } = req.body || {};
+  app.post('/api/announcements/create', async (req, res) => {
+    const { id, title, message, priority, senderName, createdAt, active, targetAudience } = req.body || {};
     if (!message) {
       return res.status(400).json({ error: 'Pesan pengumuman wajib diisi' });
     }
+    const annId = id || `ann-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const newAnnouncement: SystemAnnouncement = {
-      id: `ann-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: annId,
       title: title || 'Pemberitahuan dari Super Admin',
       message,
       senderName: senderName || 'Super Admin Sirombu',
-      createdAt: new Date().toISOString(),
+      createdAt: createdAt || new Date().toISOString(),
       priority: priority || 'warning',
-      active: true,
+      active: active !== false,
+      targetAudience: targetAudience || 'all',
     };
+    if (!Array.isArray(dbState.deletedAnnouncementIds)) {
+      dbState.deletedAnnouncementIds = [];
+    }
+    dbState.deletedAnnouncementIds = dbState.deletedAnnouncementIds.filter((did) => did !== annId);
+
     if (!Array.isArray(dbState.announcements)) {
       dbState.announcements = [];
     }
-    dbState.announcements.unshift(newAnnouncement);
+    dbState.announcements = [
+      newAnnouncement,
+      ...dbState.announcements.filter((a) => a && a.id !== annId && !dbState.deletedAnnouncementIds!.includes(a.id)),
+    ];
+    dbState.announcementUpdatedAt = new Date().toISOString();
     saveDatabase(dbState);
     broadcastEvent('ANNOUNCEMENT_CHANGED', dbState.announcements);
-    res.json({ success: true, announcement: newAnnouncement });
+
+    let cpanelSynced = false;
+    try {
+      const cpRes = await callCpanelHttp('/cpanel-api.php?action=save_announcement', 'POST', JSON.stringify(newAnnouncement), undefined, 15000);
+      const parsed = JSON.parse(cpRes.body || '{}');
+      if (cpRes.statusCode === 200 && parsed?.status === 'success') {
+        cpanelSynced = true;
+      } else if (cpRes.statusCode === 404) {
+        const upRes = await callCpanelHttp(
+          '/cpanel-api.php?action=upload_all',
+          'POST',
+          JSON.stringify({ data: { announcements: dbState.announcements, deletedAnnouncementIds: dbState.deletedAnnouncementIds } }),
+          undefined,
+          15000
+        );
+        cpanelSynced = upRes.statusCode === 200;
+      }
+    } catch (e: any) {
+      console.warn('[cPanel Sync announcement create notice]:', e.message);
+    }
+
+    res.json({ success: true, cpanelSynced, announcement: newAnnouncement, announcements: dbState.announcements });
   });
 
-  app.post('/api/announcements/delete', (req, res) => {
+  app.post('/api/announcements/delete', async (req, res) => {
     const { id } = req.body || {};
     if (!id) {
       return res.status(400).json({ error: 'ID pengumuman tidak ditemukan' });
     }
-    if (Array.isArray(dbState.announcements)) {
-      dbState.announcements = dbState.announcements.filter((a) => a.id !== id);
+    if (!Array.isArray(dbState.deletedAnnouncementIds)) {
+      dbState.deletedAnnouncementIds = [];
     }
+    if (!dbState.deletedAnnouncementIds.includes(id)) {
+      dbState.deletedAnnouncementIds.push(id);
+    }
+    if (Array.isArray(dbState.announcements)) {
+      dbState.announcements = dbState.announcements.filter((a) => a && a.id !== id && !dbState.deletedAnnouncementIds!.includes(a.id));
+    }
+    dbState.announcementUpdatedAt = new Date().toISOString();
     saveDatabase(dbState);
     broadcastEvent('ANNOUNCEMENT_CHANGED', dbState.announcements || []);
-    res.json({ success: true, message: 'Pengumuman berhasil ditarik / dihapus' });
+
+    let cpanelSynced = false;
+    try {
+      const cpRes = await callCpanelHttp('/cpanel-api.php?action=delete_announcement', 'POST', JSON.stringify({ id }), undefined, 15000);
+      const parsed = JSON.parse(cpRes.body || '{}');
+      if (cpRes.statusCode === 200 && parsed?.status === 'success') {
+        cpanelSynced = true;
+      } else if (cpRes.statusCode === 404) {
+        const upRes = await callCpanelHttp(
+          '/cpanel-api.php?action=upload_all',
+          'POST',
+          JSON.stringify({ data: { announcements: dbState.announcements || [], deletedAnnouncementIds: dbState.deletedAnnouncementIds } }),
+          undefined,
+          15000
+        );
+        cpanelSynced = upRes.statusCode === 200;
+      }
+    } catch (e: any) {
+      console.warn('[cPanel Sync announcement delete notice]:', e.message);
+    }
+
+    res.json({ success: true, cpanelSynced, announcements: dbState.announcements || [], message: 'Pengumuman berhasil ditarik / dihapus' });
   });
 
   // Explicit sync master to write directly to src/data/initialData.ts (GitHub ready)
@@ -1176,6 +1431,39 @@ async function startServer() {
           if (Array.isArray(parsed.verifikasiList)) dbState.verifikasiList = parsed.verifikasiList;
           if (Array.isArray(parsed.pengesahanList)) dbState.pengesahanList = parsed.pengesahanList;
           if (parsed.kecamatanProfile) dbState.kecamatanProfile = parsed.kecamatanProfile;
+
+          // Merge announcements and deletedAnnouncementIds cleanly
+          const remoteDeletedAnns = new Set<string>(
+            Array.isArray(parsed.deletedAnnouncementIds) ? parsed.deletedAnnouncementIds : []
+          );
+          const combinedDeletedAnns = Array.from(
+            new Set([...(dbState.deletedAnnouncementIds || []), ...Array.from(remoteDeletedAnns)])
+          );
+          const deletedAnnSet = new Set(combinedDeletedAnns);
+          const annMap = new Map<string, SystemAnnouncement>();
+          if (Array.isArray(parsed.announcements)) {
+            for (const ra of parsed.announcements) {
+              if (ra && ra.id && !deletedAnnSet.has(ra.id)) {
+                annMap.set(ra.id, ra);
+              }
+            }
+          }
+          if (Array.isArray(dbState.announcements) && !Array.isArray(parsed.announcements)) {
+            for (const la of dbState.announcements) {
+              if (la && la.id && !deletedAnnSet.has(la.id) && !annMap.has(la.id)) {
+                annMap.set(la.id, la);
+              }
+            }
+          }
+          const finalAnnouncements = Array.from(annMap.values()).sort(
+            (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          );
+          dbState.deletedAnnouncementIds = combinedDeletedAnns;
+          dbState.announcements = finalAnnouncements;
+          if (parsed.announcementUpdatedAt) {
+            dbState.announcementUpdatedAt = parsed.announcementUpdatedAt;
+          }
+
           dbState.updatedAt = parsed.updatedAt || new Date().toISOString();
           try {
             fs.writeFileSync(DB_FILE, JSON.stringify(dbState, null, 2), 'utf-8');
@@ -1188,6 +1476,8 @@ async function startServer() {
             desas: dbState.desas,
             users: dbState.users,
             kecamatanProfile: dbState.kecamatanProfile,
+            announcements: finalAnnouncements,
+            deletedAnnouncementIds: combinedDeletedAnns,
           };
         }
       }
