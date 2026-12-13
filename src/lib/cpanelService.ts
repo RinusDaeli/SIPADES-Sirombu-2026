@@ -60,6 +60,7 @@ export async function pingCpanel(customUrl?: string): Promise<{
   totalAset?: number;
   totalUnit?: number;
   activeAset?: number;
+  deletedCount?: number;
   pendingVerifikasi?: number;
   updatedAt?: string;
 }> {
@@ -84,6 +85,7 @@ export async function pingCpanel(customUrl?: string): Promise<{
             totalAset: pData.totalAset ?? pData.totalUnit ?? 0,
             totalUnit: pData.totalUnit ?? pData.totalAset ?? 0,
             activeAset: pData.activeAset ?? pData.totalAset ?? 0,
+            deletedCount: pData.deletedCount ?? 0,
             pendingVerifikasi: pData.pendingVerifikasi,
             updatedAt: pData.updatedAt,
           };
@@ -107,6 +109,7 @@ export async function pingCpanel(customUrl?: string): Promise<{
       totalAset: data.totalAset ?? data.totalUnit ?? 0,
       totalUnit: data.totalUnit ?? data.totalAset ?? 0,
       activeAset: data.activeAset ?? data.totalAset ?? 0,
+      deletedCount: data.deletedCount ?? 0,
       pendingVerifikasi: data.pendingVerifikasi,
       updatedAt: data.updatedAt,
     };
@@ -135,7 +138,13 @@ export async function fetchCpanelData(light: boolean = false, force: boolean = f
       });
       if (res.ok) {
         const data = await res.json();
-        if (data && Array.isArray(data.asets) && data.asets.length > 0) {
+        if (
+          data &&
+          Array.isArray(data.asets) &&
+          (data.asets.length > 0 ||
+            (Array.isArray(data.deletedIds) && data.deletedIds.length > 0) ||
+            (Array.isArray(data.desas) && data.desas.length > 0))
+        ) {
           return data as CpanelDatabase;
         }
       }
@@ -149,7 +158,13 @@ export async function fetchCpanelData(light: boolean = false, force: boolean = f
     const proxyRes = await fetch(`/api/cpanel/data?_t=${Date.now()}${forceParam}`, { cache: 'no-store' });
     if (proxyRes.ok) {
       const data = await proxyRes.json();
-      if (data && Array.isArray(data.asets) && data.asets.length > 0) {
+      if (
+        data &&
+        Array.isArray(data.asets) &&
+        (data.asets.length > 0 ||
+          (Array.isArray(data.deletedIds) && data.deletedIds.length > 0) ||
+          (Array.isArray(data.desas) && data.desas.length > 0))
+      ) {
         return data as CpanelDatabase;
       }
     }
@@ -169,7 +184,13 @@ export async function fetchCpanelData(light: boolean = false, force: boolean = f
       });
       if (res.ok) {
         const data = await res.json();
-        if (data && Array.isArray(data.asets) && data.asets.length > 0) {
+        if (
+          data &&
+          Array.isArray(data.asets) &&
+          (data.asets.length > 0 ||
+            (Array.isArray(data.deletedIds) && data.deletedIds.length > 0) ||
+            (Array.isArray(data.desas) && data.desas.length > 0))
+        ) {
           return data as CpanelDatabase;
         }
       }
@@ -185,7 +206,13 @@ export async function fetchCpanelData(light: boolean = false, force: boolean = f
       const cType = localRes.headers.get('content-type');
       if (cType && cType.includes('application/json')) {
         const localData = await localRes.json();
-        if (localData && Array.isArray(localData.asets) && localData.asets.length > 0) {
+        if (
+          localData &&
+          Array.isArray(localData.asets) &&
+          (localData.asets.length > 0 ||
+            (Array.isArray(localData.deletedIds) && localData.deletedIds.length > 0) ||
+            (Array.isArray(localData.desas) && localData.desas.length > 0))
+        ) {
           return localData as CpanelDatabase;
         }
       }
@@ -454,6 +481,94 @@ export async function deleteAsetFromCpanel(id: string): Promise<boolean> {
   }
 
   return false;
+}
+
+export async function deleteDesaAsetsFromCpanel(params: {
+  desaId: string;
+  deletedIds: string[];
+  allDeletedIds: string[];
+  remainingAsets: Aset[];
+  clearVerifikasi?: boolean;
+  verifikasiList?: PermohonanVerifikasi[];
+  pengesahanList?: PengesahanLaporan[];
+  requestRole?: string;
+}): Promise<{ success: boolean; message?: string }> {
+  const {
+    desaId,
+    deletedIds,
+    allDeletedIds,
+    remainingAsets,
+    clearVerifikasi,
+    verifikasiList,
+    pengesahanList,
+    requestRole,
+  } = params;
+
+  try {
+    const isProd = typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
+    if (isProd) {
+      const ep = getCpanelEndpoint();
+      const res = await fetch(`${ep}?action=delete_desa_asets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          desaId,
+          clearVerifikasi: Boolean(clearVerifikasi),
+          requestRole,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.status === 'success') {
+          return { success: true, message: data.message };
+        }
+      }
+      if (res.status === 404) {
+        // Fallback kompatibel jika cpanel-api.php versi lama belum di-update di hosting
+        if (remainingAsets.length > 0) {
+          const fbRes = await saveAllToCpanel({
+            deletedIds: allDeletedIds,
+            asets: remainingAsets.slice(0, 5),
+            ...(clearVerifikasi ? { verifikasiList, pengesahanList } : {}),
+          });
+          if (fbRes.success) return { success: true, message: fbRes.message };
+        } else {
+          if (clearVerifikasi) {
+            await saveAllToCpanel({ deletedIds: allDeletedIds, verifikasiList, pengesahanList });
+          }
+          let allOk = true;
+          for (const id of deletedIds) {
+            const ok = await deleteAsetFromCpanel(id);
+            if (!ok) allOk = false;
+          }
+          if (allOk) return { success: true, message: 'Seluruh aset desa dihapus dari cPanel' };
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[cPanel Service] Direct delete_desa_asets notice:', err);
+  }
+
+  // Server proxy fallback (juga dipakai pada mode dev)
+  try {
+    const proxyRes = await fetch('/api/cpanel/delete_desa_asets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        desaId,
+        clearVerifikasi: Boolean(clearVerifikasi),
+        requestRole,
+      }),
+    });
+    if (proxyRes.ok) {
+      const data = await proxyRes.json().catch(() => null);
+      return { success: Boolean(data?.cpanelSynced ?? data?.success), message: data?.message };
+    }
+  } catch (proxyErr) {
+    console.warn('[cPanel Service] Proxy delete_desa_asets notice:', proxyErr);
+  }
+
+  return { success: false, message: 'Gagal menyinkronkan penghapusan ke cPanel' };
 }
 
 export async function saveAllToCpanel(

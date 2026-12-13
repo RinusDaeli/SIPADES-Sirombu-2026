@@ -552,6 +552,7 @@ async function startServer() {
           totalAset: parsed.totalAset ?? parsed.totalUnit ?? 0,
           totalUnit: parsed.totalUnit ?? parsed.totalAset ?? 0,
           activeAset: parsed.activeAset ?? parsed.totalAset ?? 0,
+          deletedCount: parsed.deletedCount ?? 0,
           pendingVerifikasi: parsed.pendingVerifikasi ?? 0,
           updatedAt: parsed.updatedAt,
         });
@@ -757,6 +758,112 @@ async function startServer() {
     }
   });
 
+  // Proxy endpoint khusus Super Admin untuk mengosongkan seluruh aset dalam 1 desa sekaligus
+  app.post('/api/cpanel/delete_desa_asets', async (req, res) => {
+    try {
+      const { desaId, clearVerifikasi, requestRole } = req.body || {};
+      if (requestRole !== 'super_admin') {
+        return res.status(403).json({
+          error: 'Hanya Super Admin yang berhak mengosongkan data aset dalam 1 desa sekaligus',
+        });
+      }
+      if (!desaId || typeof desaId !== 'string') {
+        return res.status(400).json({ error: 'ID desa tidak boleh kosong' });
+      }
+
+      if (!dbState.deletedIds) dbState.deletedIds = [];
+      const removedIds: string[] = [];
+      dbState.asets = dbState.asets.filter((a) => {
+        if (a && a.desaId === desaId) {
+          if (a.id) {
+            removedIds.push(a.id);
+            if (!dbState.deletedIds!.includes(a.id)) {
+              dbState.deletedIds!.push(a.id);
+            }
+          }
+          return false;
+        }
+        return true;
+      });
+
+      if (clearVerifikasi) {
+        dbState.verifikasiList = (dbState.verifikasiList || []).filter(
+          (v: any) => v && v.desaId !== desaId && v.asetSnapshot?.desaId !== desaId
+        );
+        dbState.pengesahanList = (dbState.pengesahanList || []).filter(
+          (p: any) => p && p.desaId !== desaId
+        );
+      }
+      saveDatabase(dbState);
+
+      let cpanelSynced = false;
+      try {
+        const cpRes = await callCpanelHttp(
+          '/cpanel-api.php?action=delete_desa_asets',
+          'POST',
+          JSON.stringify({ desaId, clearVerifikasi: Boolean(clearVerifikasi), requestRole }),
+          undefined,
+          25000
+        );
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(cpRes.body || '{}');
+        } catch {}
+
+        if (cpRes.statusCode === 200 && parsed?.status === 'success') {
+          cpanelSynced = true;
+        } else if (cpRes.statusCode === 404) {
+          // Kompatibel jika cpanel-api.php lama masih aktif di hosting
+          if (dbState.asets.length > 0) {
+            const sample = dbState.asets.slice(0, 5).map((a: any) => {
+              const copy = { ...a };
+              if (Array.isArray(copy.fotoAset)) {
+                copy.fotoAset = copy.fotoAset.filter((f: string) => typeof f === 'string' && !f.startsWith('data:'));
+              }
+              if (typeof copy.fotoBast === 'string' && copy.fotoBast.startsWith('data:')) {
+                copy.fotoBast = '';
+              }
+              return copy;
+            });
+            const fallbackPayload: any = {
+              deletedIds: dbState.deletedIds,
+              asets: sample,
+            };
+            if (clearVerifikasi) {
+              fallbackPayload.verifikasiList = dbState.verifikasiList;
+              fallbackPayload.pengesahanList = dbState.pengesahanList;
+            }
+            const upRes = await callCpanelHttp(
+              '/cpanel-api.php?action=upload_all',
+              'POST',
+              JSON.stringify({ data: fallbackPayload }),
+              undefined,
+              25000
+            );
+            cpanelSynced = upRes.statusCode === 200;
+          } else {
+            for (const rid of removedIds) {
+              await callCpanelHttp('/cpanel-api.php?action=delete_aset', 'POST', JSON.stringify({ id: rid }), undefined, 10000);
+            }
+            cpanelSynced = true;
+          }
+        }
+      } catch (e: any) {
+        console.warn('[cPanel Proxy delete_desa_asets error]:', e.message);
+      }
+
+      return res.json({
+        success: true,
+        cpanelSynced,
+        desaId,
+        deletedCount: removedIds.length,
+        total: dbState.asets.length,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
   // Users endpoints with security rules
   app.post('/api/users', (req, res) => {
     const { user, requestRole } = req.body;
@@ -938,14 +1045,20 @@ async function startServer() {
       const response = await callCpanelHttp(`/cpanel-api.php?action=data&_t=${Date.now()}`, 'GET', '', undefined, 8000);
       if (response.statusCode === 200 && response.body) {
         const parsed = JSON.parse(response.body);
-        if (parsed && Array.isArray(parsed.asets) && parsed.asets.length > 0) {
+        if (
+          parsed &&
+          Array.isArray(parsed.asets) &&
+          (parsed.asets.length > 0 ||
+            (Array.isArray(parsed.deletedIds) && parsed.deletedIds.length > 0) ||
+            (Array.isArray(parsed.desas) && parsed.desas.length > 0))
+        ) {
           const remoteDeleted = new Set<string>(Array.isArray(parsed.deletedIds) ? parsed.deletedIds : []);
           const localDeleted = new Set<string>(dbState.deletedIds || []);
           const map = new Map<string, Aset>(dbState.asets.map((a) => [a.id, a]));
           const seenRemoteIds = new Set<string>();
 
           const mergedAsets = parsed.asets
-            .filter((rAset: Aset) => rAset && rAset.id && !localDeleted.has(rAset.id))
+            .filter((rAset: Aset) => rAset && rAset.id && !localDeleted.has(rAset.id) && !remoteDeleted.has(rAset.id))
             .map((rAset: Aset) => {
               seenRemoteIds.add(rAset.id);
               const localAset = map.get(rAset.id);

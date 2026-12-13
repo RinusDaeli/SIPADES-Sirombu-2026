@@ -37,6 +37,7 @@ import {
   saveAsetToCpanel,
   saveBatchToCpanel,
   deleteAsetFromCpanel,
+  deleteDesaAsetsFromCpanel,
   saveAllToCpanel,
   saveDesasToCpanel,
   saveUsersToCpanel,
@@ -117,6 +118,10 @@ interface AppContextType {
     options?: { bypassVerificationLock?: boolean }
   ) => { success: boolean; message?: string; photoOnly?: boolean; cpanelSynced?: boolean };
   deleteAset: (id: string) => { success: boolean; message?: string };
+  deleteAllAsetsByDesa: (
+    desaId: string,
+    options?: { clearVerifikasi?: boolean }
+  ) => Promise<{ success: boolean; deletedCount: number; cpanelSynced: boolean; message: string }>;
   perbaikiSemuaNomorRegister: () => Promise<{ fixedCount: number; message: string }>;
   
   // Verifikasi Aset Baru (Admin / Super Admin)
@@ -423,13 +428,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const saved = localStorage.getItem(STORAGE_KEYS.ASETS);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return normalizeAsetRegisters(deduplicateAsets(parsed, deletedAssetIds), INITIAL_DESA_LIST).asets;
         }
       }
     } catch {}
     return normalizeAsetRegisters(deduplicateAsets(INITIAL_ASETS, deletedAssetIds), INITIAL_DESA_LIST).asets;
   });
+
+  const deletedAssetIdsRef = useRef<Set<string>>(deletedAssetIds);
+  useEffect(() => {
+    deletedAssetIdsRef.current = deletedAssetIds;
+  }, [deletedAssetIds]);
 
   const asetsRef = useRef<Aset[]>(asets);
   useEffect(() => {
@@ -777,9 +787,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const syncedPendingCount = await flushPendingSyncQueue();
         const cpData = await fetchCpanelData(false, force);
-        if (cpData && Array.isArray(cpData.asets) && cpData.asets.length > 0) {
+        if (
+          cpData &&
+          Array.isArray(cpData.asets) &&
+          (cpData.asets.length > 0 ||
+            (Array.isArray(cpData.deletedIds) && cpData.deletedIds.length > 0) ||
+            (Array.isArray(cpData.desas) && cpData.desas.length > 0))
+        ) {
           const remoteDeleted = Array.isArray(cpData.deletedIds) ? cpData.deletedIds : [];
-          const effectiveDeleted = new Set<string>(deletedAssetIds);
+          const effectiveDeleted = new Set<string>(deletedAssetIdsRef.current);
           let deletedUpdated = false;
           remoteDeleted.forEach((id) => {
             if (id && !effectiveDeleted.has(id)) {
@@ -788,6 +804,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           });
           if (deletedUpdated) {
+            deletedAssetIdsRef.current = effectiveDeleted;
             setDeletedAssetIds(effectiveDeleted);
             try {
               localStorage.setItem(STORAGE_KEYS.DELETED_ASETS, JSON.stringify(Array.from(effectiveDeleted)));
@@ -923,9 +940,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         const unifiedLocal = Array.from(baseLocalMap.values());
 
-        if (cpData && Array.isArray(cpData.asets) && cpData.asets.length > 0) {
+        if (
+          cpData &&
+          Array.isArray(cpData.asets) &&
+          (cpData.asets.length > 0 ||
+            (Array.isArray(cpData.deletedIds) && cpData.deletedIds.length > 0) ||
+            (Array.isArray(cpData.desas) && cpData.desas.length > 0))
+        ) {
           const remoteDeleted = Array.isArray(cpData.deletedIds) ? cpData.deletedIds : [];
-          const effectiveDeleted = new Set<string>(deletedAssetIds);
+          const effectiveDeleted = new Set<string>(deletedAssetIdsRef.current);
           let deletedUpdated = false;
           remoteDeleted.forEach((id) => {
             if (id && !effectiveDeleted.has(id)) {
@@ -934,6 +957,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           });
           if (deletedUpdated) {
+            deletedAssetIdsRef.current = effectiveDeleted;
             setDeletedAssetIds(effectiveDeleted);
             try {
               localStorage.setItem(STORAGE_KEYS.DELETED_ASETS, JSON.stringify(Array.from(effectiveDeleted)));
@@ -1150,10 +1174,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const ping = await pingCpanel();
         if (ping.success && typeof ping.totalAset === 'number') {
           setIsServerConnected(true);
-          // Detect changes in cPanel database (total active assets or update timestamp)
-          const isCpanelPartial = ping.totalAset < 50 && asetsRef.current.length > 300;
-          const countDiffers = !isCpanelPartial && ping.totalAset !== lastKnownCpanelCount.current;
+          // Detect changes in cPanel database (total active assets or update timestamp or remote deletions)
           const timeDiffers = Boolean(ping.updatedAt && lastKnownCpanelUpdated.current && ping.updatedAt !== lastKnownCpanelUpdated.current);
+          const hasRemoteDeletions = typeof ping.deletedCount === 'number' && ping.deletedCount > 0;
+          const isCpanelPartial = ping.totalAset < 50 && asetsRef.current.length > 300 && !hasRemoteDeletions && !timeDiffers;
+          const countDiffers = !isCpanelPartial && ping.totalAset !== lastKnownCpanelCount.current;
 
           if ((countDiffers || timeDiffers) && !isCpanelPartial) {
             lastKnownCpanelCount.current = ping.totalAset;
@@ -1615,7 +1640,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     // KUNCI ANTI-DUPLIKAT: Pastikan seluruh nomor register baru & kodeAset 100% unik terhadap seluruh aset desa/tahun di state
-    const basePool = asetsRef.current.length > 0 ? asetsRef.current : asets;
+    const basePool = asetsRef.current;
     const newAsets = ensureUniqueRegistersForNewAsets(rawNewAsets, basePool, desas);
     const updatedSnapshot = [...newAsets, ...basePool];
     asetsRef.current = updatedSnapshot;
@@ -1679,7 +1704,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    const currentPool = asetsRef.current.length > 0 ? asetsRef.current : asets;
+    const currentPool = asetsRef.current;
     if (unitCount > 1) {
       const totalNilai = Number(data.nilaiPerolehan || 0);
       const priceDist = distributeTotalPrice(totalNilai, unitCount);
@@ -1910,6 +1935,125 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteAsetFromCpanel(id).catch((err) => console.warn('[cPanel] Aset delete failed:', err));
 
     return { success: true, message: 'Data aset berhasil dihapus permanen.' };
+  };
+
+  const deleteAllAsetsByDesa = async (
+    desaId: string,
+    options?: { clearVerifikasi?: boolean }
+  ): Promise<{ success: boolean; deletedCount: number; cpanelSynced: boolean; message: string }> => {
+    if (!currentUser || currentUser.role !== 'super_admin') {
+      return {
+        success: false,
+        deletedCount: 0,
+        cpanelSynced: false,
+        message: 'Akses ditolak! Hanya Super Admin yang berhak mengosongkan seluruh data aset dalam 1 desa.',
+      };
+    }
+    if (!desaId) {
+      return {
+        success: false,
+        deletedCount: 0,
+        cpanelSynced: false,
+        message: 'Silakan pilih desa terlebih dahulu.',
+      };
+    }
+
+    const clearVerifikasi = options?.clearVerifikasi !== false;
+    const pool = asetsRef.current.length > 0 ? asetsRef.current : asets;
+    const targetAsets = pool.filter((a) => a && a.desaId === desaId);
+    const removedIds = targetAsets.map((a) => a.id).filter(Boolean);
+
+    const nextVerif = clearVerifikasi
+      ? verifikasiList.filter((v) => v.desaId !== desaId && v.asetSnapshot?.desaId !== desaId)
+      : verifikasiList;
+    const nextPengesahan = clearVerifikasi
+      ? pengesahanList.filter((p) => p.desaId !== desaId)
+      : pengesahanList;
+
+    if (
+      removedIds.length === 0 &&
+      nextVerif.length === verifikasiList.length &&
+      nextPengesahan.length === pengesahanList.length
+    ) {
+      return {
+        success: false,
+        deletedCount: 0,
+        cpanelSynced: true,
+        message: 'Data aset pada desa yang dipilih sudah kosong.',
+      };
+    }
+
+    pausePulseUntil.current = Date.now() + 20000;
+
+    // 1. Catat seluruh ID aset desa ke tombstone agar tidak pernah muncul kembali saat sync
+    const nextDeletedSet = new Set(deletedAssetIdsRef.current);
+    removedIds.forEach((id) => nextDeletedSet.add(id));
+    const allDeletedIds = Array.from(nextDeletedSet);
+    deletedAssetIdsRef.current = nextDeletedSet;
+    setDeletedAssetIds(nextDeletedSet);
+    try {
+      localStorage.setItem(STORAGE_KEYS.DELETED_ASETS, JSON.stringify(allDeletedIds));
+    } catch {}
+
+    // 2. Bersihkan antrean pending sync milik aset-aset yang dihapus
+    if (removedIds.length > 0) {
+      markPendingSyncIds([], removedIds);
+    }
+
+    // 3. Hapus seluruh aset desa dari state, localStorage, dan IndexedDB
+    const remainingAsets = pool.filter((a) => a && a.desaId !== desaId);
+    asetsRef.current = remainingAsets;
+    lastKnownCpanelCount.current = remainingAsets.filter((a) => a.status !== 'terhapus').length;
+    setAsets(remainingAsets);
+    persistAsetsSafely(remainingAsets);
+    saveAsetsToIndexedDB(remainingAsets).catch(() => {});
+
+    if (clearVerifikasi) {
+      setVerifikasiList(nextVerif);
+      safeLocalStorageSetItem(STORAGE_KEYS.VERIFIKASI, JSON.stringify(nextVerif));
+      setPengesahanList(nextPengesahan);
+      safeLocalStorageSetItem(STORAGE_KEYS.PENGESAHAN, JSON.stringify(nextPengesahan));
+    }
+
+    // 4. Siarkan pembaruan ke perangkat lain (P2P + Cloud Relay)
+    syncManager.broadcastChange({
+      version: 2,
+      timestamp: new Date().toISOString(),
+      senderId: 'client',
+      asets: remainingAsets,
+      verifikasiList: nextVerif,
+      pengesahanList: nextPengesahan,
+      desas,
+      users,
+      kecamatanProfile,
+    });
+
+    // 5. Kosongkan langsung di server lokal & hosting cPanel (termasuk hapus foto fisik di /uploads/)
+    const cpanelRes = await deleteDesaAsetsFromCpanel({
+      desaId,
+      deletedIds: removedIds,
+      allDeletedIds,
+      remainingAsets,
+      clearVerifikasi,
+      verifikasiList: nextVerif,
+      pengesahanList: nextPengesahan,
+      requestRole: currentUser.role,
+    });
+
+    setLastSyncTime(new Date());
+    if (cpanelRes.success) {
+      setIsServerConnected(true);
+    }
+
+    const desaLabel = desas.find((d) => d.id === desaId)?.name || desaId;
+    return {
+      success: true,
+      deletedCount: removedIds.length,
+      cpanelSynced: cpanelRes.success,
+      message: cpanelRes.success
+        ? `Berhasil mengosongkan ${removedIds.length} data aset ${desaLabel} secara permanen di aplikasi dan server cPanel.`
+        : `${removedIds.length} data aset ${desaLabel} telah dikosongkan di perangkat ini, namun sinkronisasi ke cPanel tertunda.`,
+    };
   };
 
   // Verifikasi Aset Baru (Khusus Admin / Super Admin)
@@ -3066,6 +3210,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addAsetBatch,
         updateAset,
         deleteAset,
+        deleteAllAsetsByDesa,
         perbaikiSemuaNomorRegister,
         verifikasiAset,
         verifikasiSemuaAsetPending,

@@ -325,6 +325,7 @@ switch ($action) {
             'totalAset' => $active > 0 ? $active : $total,
             'totalUnit' => $total,
             'activeAset' => $active,
+            'deletedCount' => count($db['deletedIds'] ?? []),
             'pendingVerifikasi' => $pending,
             'updatedAt' => $db['updatedAt'] ?? date('c'),
             'timestamp' => date('c')
@@ -777,6 +778,90 @@ switch ($action) {
             'status' => 'success',
             'message' => 'Aset dan berkas foto fisik berhasil dihapus permanen dari cPanel',
             'id' => $id,
+            'totalAset' => count($newAsets)
+        ]);
+        break;
+
+    case 'delete_desa_asets':
+        if ($method !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+            exit;
+        }
+        $raw = file_get_contents('php://input');
+        $body = json_decode($raw, true);
+        $desaId = isset($_GET['desaId']) ? trim((string)$_GET['desaId']) : trim((string)($body['desaId'] ?? ''));
+        $requestRole = trim((string)($body['requestRole'] ?? ''));
+        $clearVerifikasi = !empty($body['clearVerifikasi']);
+
+        if ($requestRole !== 'super_admin') {
+            http_response_code(403);
+            echo json_encode(['status' => 'error', 'message' => 'Hanya Super Admin yang berhak mengosongkan seluruh data aset desa']);
+            exit;
+        }
+        if (!$desaId) {
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'ID desa diperlukan']);
+            exit;
+        }
+
+        $lockFp = acquireDbLock($dbFile);
+        $db = getDatabase($dbFile) ?: [];
+        $asets = isset($db['asets']) && is_array($db['asets']) ? $db['asets'] : [];
+        $newAsets = [];
+        $deletedIds = isset($db['deletedIds']) && is_array($db['deletedIds']) ? $db['deletedIds'] : [];
+        $removedIds = [];
+
+        foreach ($asets as $a) {
+            if (!is_array($a)) continue;
+            if (($a['desaId'] ?? '') === $desaId) {
+                $aid = $a['id'] ?? '';
+                if ($aid !== '') {
+                    $removedIds[] = $aid;
+                    if (!in_array($aid, $deletedIds)) {
+                        $deletedIds[] = $aid;
+                    }
+                }
+                if (!empty($a['fotoAset']) && is_array($a['fotoAset'])) {
+                    foreach ($a['fotoAset'] as $p) {
+                        if (is_string($p) && strpos($p, '/uploads/') === 0) {
+                            @unlink(__DIR__ . $p);
+                        }
+                    }
+                }
+                if (!empty($a['fotoBast']) && is_string($a['fotoBast']) && strpos($a['fotoBast'], '/uploads/') === 0) {
+                    @unlink(__DIR__ . $a['fotoBast']);
+                }
+            } else {
+                $newAsets[] = $a;
+            }
+        }
+
+        if ($clearVerifikasi) {
+            if (isset($db['verifikasiList']) && is_array($db['verifikasiList'])) {
+                $db['verifikasiList'] = array_values(array_filter($db['verifikasiList'], function($v) use ($desaId) {
+                    if (!is_array($v)) return false;
+                    $vDesa = $v['desaId'] ?? ($v['asetSnapshot']['desaId'] ?? '');
+                    return $vDesa !== $desaId;
+                }));
+            }
+            if (isset($db['pengesahanList']) && is_array($db['pengesahanList'])) {
+                $db['pengesahanList'] = array_values(array_filter($db['pengesahanList'], function($p) use ($desaId) {
+                    return is_array($p) && ($p['desaId'] ?? '') !== $desaId;
+                }));
+            }
+        }
+
+        $db['asets'] = $newAsets;
+        $db['deletedIds'] = $deletedIds;
+        saveDatabase($dbFile, $db);
+        releaseDbLock($lockFp);
+        echo json_encode([
+            'status' => 'success',
+            'message' => 'Berhasil mengosongkan ' . count($removedIds) . ' aset desa pada cPanel',
+            'desaId' => $desaId,
+            'deletedCount' => count($removedIds),
+            'deletedIds' => $removedIds,
             'totalAset' => count($newAsets)
         ]);
         break;

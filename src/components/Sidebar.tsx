@@ -4,6 +4,7 @@ import { NiasBaratLogo } from './NiasBaratLogo';
 import { FirestoreQuotaModal } from './FirestoreQuotaModal';
 import { AnnouncementReaderModal } from './AnnouncementReaderModal';
 import { BroadcastMessageModal } from './BroadcastMessageModal';
+import { ClearDesaAsetsModal } from './ClearDesaAsetsModal';
 import {
   LayoutDashboard,
   Boxes,
@@ -16,6 +17,7 @@ import {
   Bell,
   ShieldCheck,
   Megaphone,
+  Trash2,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -39,6 +41,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenQRScanner, onClose }) =>
   const [showQuotaModal, setShowQuotaModal] = useState(false);
   const [showAnnounceReader, setShowAnnounceReader] = useState(false);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
+  const [showClearDesaModal, setShowClearDesaModal] = useState(false);
 
   // Desa only sees badge for their own pending mutations
   const pendingVerifCount = verifikasiList.filter((v) => {
@@ -235,6 +238,28 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenQRScanner, onClose }) =>
                 </button>
               );
             })}
+
+            {isSuperAdmin && (
+              <div className="pt-2 mt-2 border-t border-[#1e4830]/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowClearDesaModal(true);
+                    if (onClose) onClose();
+                  }}
+                  className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-xs font-semibold text-red-200 bg-red-950/40 hover:bg-red-900/60 hover:text-white border border-red-500/30 transition-all cursor-pointer"
+                  title="Khusus Super Admin: Hapus & kosongkan seluruh data aset dalam 1 desa sekaligus"
+                >
+                  <div className="flex items-center gap-3">
+                    <Trash2 className="w-4 h-4 shrink-0 text-red-400" />
+                    <span>KOSONGKAN ASET DESA</span>
+                  </div>
+                  <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-600/80 text-white">
+                    Super
+                  </span>
+                </button>
+              </div>
+            )}
           </nav>
         </div>
 
@@ -291,6 +316,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenQRScanner, onClose }) =>
         <BroadcastMessageModal
           isOpen={showBroadcastModal}
           onClose={() => setShowBroadcastModal(false)}
+        />
+      )}
+
+      {/* Modal Kosongkan Data Aset 1 Desa Sekaligus (Khusus Super Admin) */}
+      {isSuperAdmin && (
+        <ClearDesaAsetsModal
+          isOpen={showClearDesaModal}
+          onClose={() => setShowClearDesaModal(false)}
         />
       )}
     </>

@@ -20,6 +20,7 @@ import { BackupRestoreModal } from './BackupRestoreModal';
 import { FirestoreQuotaModal } from './FirestoreQuotaModal';
 import { CPanelMigrationModal } from './CPanelMigrationModal';
 import { AnnouncementReaderModal } from './AnnouncementReaderModal';
+import { ClearDesaAsetsModal } from './ClearDesaAsetsModal';
 import { IndonesianDatePicker } from './IndonesianDatePicker';
 import { syncManager } from '../utils/cloudSyncService';
 import { fileToCompressedDataUrl } from '../utils/imageCompressor';
@@ -104,6 +105,8 @@ export const AsetManagementView: React.FC = () => {
   const [showQuotaModal, setShowQuotaModal] = useState(false);
   const [showCPanelModal, setShowCPanelModal] = useState(false);
   const [showAnnounceModal, setShowAnnounceModal] = useState(false);
+  const [showClearDesaModal, setShowClearDesaModal] = useState(false);
+  const [clearDesaTargetId, setClearDesaTargetId] = useState<string | undefined>(undefined);
   const [peerCount, setPeerCount] = useState<number>(() => syncManager.getConnectedCount());
 
   useEffect(() => {
@@ -1023,6 +1026,22 @@ export const AsetManagementView: React.FC = () => {
             </button>
           )}
 
+          {/* Tombol Kosongkan Aset 1 Desa (Khusus Super Admin) */}
+          {currentUser?.role === 'super_admin' && (
+            <button
+              type="button"
+              onClick={() => {
+                setClearDesaTargetId(filterDesa !== 'all' ? filterDesa : undefined);
+                setShowClearDesaModal(true);
+              }}
+              className="p-2 sm:px-3 sm:py-2.5 rounded-xl border border-red-500/50 bg-red-950/70 hover:bg-red-900/80 text-xs font-bold flex items-center gap-2 shadow-md transition-all cursor-pointer shrink-0 text-red-200 hover:text-white"
+              title="Khusus Super Admin: Hapus dan kosongkan seluruh data aset dalam 1 desa sekaligus"
+            >
+              <Trash2 className="w-4 h-4 text-red-400 shrink-0" />
+              <span className="hidden sm:inline">Kosongkan Aset Desa</span>
+            </button>
+          )}
+
           {!isInspektorat && (
             <button
               onClick={handleOpenAdd}
@@ -1662,6 +1681,21 @@ export const AsetManagementView: React.FC = () => {
                               <div className="font-mono text-xs font-bold text-emerald-400">
                                 Total: {formatRupiah(desaGroup.totalNilai)}
                               </div>
+                              {currentUser?.role === 'super_admin' && desaGroup.totalItems > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setClearDesaTargetId(desaGroup.desaId);
+                                    setShowClearDesaModal(true);
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-red-950/80 hover:bg-red-700 text-red-200 hover:text-white border border-red-500/40 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                                  title={`Kosongkan seluruh aset ${desaGroup.desaName}`}
+                                >
+                                  <Trash2 className="w-3 h-3 text-red-400" />
+                                  <span>Kosongkan</span>
+                                </button>
+                              )}
                               <span className="text-[10px] text-slate-400 group-hover:text-amber-300 font-medium hidden sm:inline">
                                 {isExpanded ? 'Tutup ▴' : 'Buka ▾'}
                               </span>
@@ -3709,6 +3743,16 @@ export const AsetManagementView: React.FC = () => {
         <FirestoreQuotaModal
           isOpen={showQuotaModal}
           onClose={() => setShowQuotaModal(false)}
+        />
+      )}
+
+      {/* MODAL: Kosongkan Data Aset 1 Desa Sekaligus (Khusus Super Admin) */}
+      {currentUser?.role === 'super_admin' && (
+        <ClearDesaAsetsModal
+          isOpen={showClearDesaModal}
+          onClose={() => setShowClearDesaModal(false)}
+          initialDesaId={clearDesaTargetId}
+          onSuccess={(msg) => showToast(msg)}
         />
       )}
 

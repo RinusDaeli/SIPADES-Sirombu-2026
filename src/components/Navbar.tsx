@@ -5,6 +5,7 @@ import { BackupRestoreModal } from './BackupRestoreModal';
 import { FirestoreQuotaModal } from './FirestoreQuotaModal';
 import { CPanelMigrationModal } from './CPanelMigrationModal';
 import { BroadcastMessageModal } from './BroadcastMessageModal';
+import { ClearDesaAsetsModal } from './ClearDesaAsetsModal';
 import {
   Bell,
   ShieldCheck,
@@ -20,6 +21,7 @@ import {
   Server,
   Megaphone,
   Eye,
+  Trash2,
 } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
@@ -46,6 +48,7 @@ export const Navbar: React.FC = () => {
   const [showQuotaModal, setShowQuotaModal] = useState(false);
   const [showCPanelModal, setShowCPanelModal] = useState(false);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
+  const [showClearDesaModal, setShowClearDesaModal] = useState(false);
 
   const isDesa = currentUser?.role === 'admin_desa';
   const isSuperAdmin = currentUser?.role === 'super_admin';
@@ -356,6 +359,19 @@ export const Navbar: React.FC = () => {
                     </button>
                   )}
 
+                  {isSuperAdmin && (
+                    <button
+                      onClick={() => {
+                        setShowSwitchMenu(false);
+                        setShowClearDesaModal(true);
+                      }}
+                      className="w-full text-left text-[11px] text-red-400 hover:text-red-300 flex items-center gap-1.5 px-2 py-1.5 rounded hover:bg-red-950/40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Kosongkan Aset 1 Desa
+                    </button>
+                  )}
+
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/60">
                     {isSuperAdmin ? (
                       <button
@@ -451,6 +467,14 @@ export const Navbar: React.FC = () => {
         <BroadcastMessageModal
           isOpen={showBroadcastModal}
           onClose={() => setShowBroadcastModal(false)}
+        />
+      )}
+
+      {/* Clear Desa Asets Modal (Khusus Super Admin) */}
+      {isSuperAdmin && (
+        <ClearDesaAsetsModal
+          isOpen={showClearDesaModal}
+          onClose={() => setShowClearDesaModal(false)}
         />
       )}
     </header>
