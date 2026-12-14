@@ -28,11 +28,91 @@ export const formatNumber = (num: number): string => {
   return new Intl.NumberFormat('id-ID').format(num);
 };
 
-export const formatTanggalIndonesia = (dateInput?: string | Date): string => {
-  if (!dateInput) return '31 Desember 2026';
+export const getTodayLocalDateString = (): string => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
 
-  if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)) {
-    const [y, m, d] = dateInput.split('-').map(Number);
+export interface ParsedSimpleDate {
+  year: number;
+  month: number; // 1 - 12
+  day: number;   // 1 - 31
+}
+
+const MONTH_NAME_MAP: Record<string, number> = {
+  januari: 1, jan: 1, january: 1,
+  februari: 2, pebruari: 2, feb: 2, peb: 2, february: 2,
+  maret: 3, mar: 3, march: 3,
+  april: 4, apr: 4,
+  mei: 5, may: 5,
+  juni: 6, jun: 6, june: 6,
+  juli: 7, jul: 7, july: 7,
+  agustus: 8, agu: 8, agt: 8, august: 8, aug: 8,
+  september: 9, sep: 9, sept: 9,
+  oktober: 10, okt: 10, october: 10, oct: 10,
+  november: 11, nopember: 11, nov: 11, nop: 11,
+  desember: 12, des: 12, december: 12, dec: 12,
+};
+
+export const parseFlexibleIndonesianDate = (dateInput?: string | Date): ParsedSimpleDate | null => {
+  if (!dateInput) return null;
+
+  if (dateInput instanceof Date) {
+    if (isNaN(dateInput.getTime())) return null;
+    return {
+      year: dateInput.getFullYear(),
+      month: dateInput.getMonth() + 1,
+      day: dateInput.getDate(),
+    };
+  }
+
+  const raw = String(dateInput).trim();
+  if (!raw || raw === '-') return null;
+
+  // YYYY-MM-DD or YYYY/MM/DD or ISO timestamp
+  let m = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (m) {
+    const year = parseInt(m[1], 10);
+    const month = parseInt(m[2], 10);
+    const day = parseInt(m[3], 10);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
+  m = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (m) {
+    const day = parseInt(m[1], 10);
+    const month = parseInt(m[2], 10);
+    const year = parseInt(m[3], 10);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  // DD Bulan YYYY (e.g. "29 Juni 2026", "07 JULI 2025", "10 Agt 2026")
+  m = raw.match(/^(\d{1,2})\s+([A-Za-z]+)\.?\s+(\d{4})$/);
+  if (m) {
+    const day = parseInt(m[1], 10);
+    const month = MONTH_NAME_MAP[m[2].toLowerCase()];
+    const year = parseInt(m[3], 10);
+    if (month && day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  return null;
+};
+
+export const formatTanggalIndonesia = (dateInput?: string | Date): string => {
+  const effectiveInput = dateInput || getTodayLocalDateString();
+
+  if (typeof effectiveInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(effectiveInput)) {
+    const [y, m, d] = effectiveInput.split('-').map(Number);
     const months = [
       'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
       'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
@@ -40,15 +120,108 @@ export const formatTanggalIndonesia = (dateInput?: string | Date): string => {
     return `${d} ${months[m - 1]} ${y}`;
   }
 
-  const date = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
+  const date = typeof effectiveInput === 'string' ? new Date(effectiveInput) : effectiveInput;
   if (isNaN(date.getTime())) {
-    return String(dateInput);
+    return String(effectiveInput);
   }
   const months = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
   ];
   return `${date.getDate()} ${months[date.getMonth()]} ${date.getFullYear()}`;
+};
+
+export interface ReportCutoffInfo {
+  cutoffDateIso: string;
+  cutoffFormatted: string;
+  periodRangeLabel: string;
+  titleSuffix: string;
+  totalSuffix: string;
+  year: number;
+  month: number;
+  day: number;
+}
+
+export const getReportCutoffInfo = (
+  selectedYear: number,
+  tanggalCetak?: string | Date
+): ReportCutoffInfo => {
+  const parsed =
+    parseFlexibleIndonesianDate(tanggalCetak) ||
+    parseFlexibleIndonesianDate(getTodayLocalDateString())!;
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+
+  if (selectedYear && selectedYear > 0) {
+    const maxDay = new Date(selectedYear, parsed.month, 0).getDate();
+    const clampedDay = Math.min(parsed.day, maxDay);
+    const cutoffDateIso = `${selectedYear}-${pad2(parsed.month)}-${pad2(clampedDay)}`;
+    const cutoffFormatted = formatTanggalIndonesia(cutoffDateIso);
+    return {
+      cutoffDateIso,
+      cutoffFormatted,
+      periodRangeLabel: `01 Januari ${selectedYear} s.d. ${cutoffFormatted}`,
+      titleSuffix: `PER ${cutoffFormatted.toUpperCase()}`,
+      totalSuffix: `per ${cutoffFormatted}`,
+      year: selectedYear,
+      month: parsed.month,
+      day: clampedDay,
+    };
+  }
+
+  const cutoffDateIso = `${parsed.year}-${pad2(parsed.month)}-${pad2(parsed.day)}`;
+  const cutoffFormatted = formatTanggalIndonesia(cutoffDateIso);
+  return {
+    cutoffDateIso,
+    cutoffFormatted,
+    periodRangeLabel: `Seluruh Tahun Anggaran s.d. ${cutoffFormatted}`,
+    titleSuffix: `SELURUH TAHUN ANGGARAN (S.D. ${cutoffFormatted.toUpperCase()})`,
+    totalSuffix: `(Seluruh Tahun Anggaran s.d. ${cutoffFormatted})`,
+    year: parsed.year,
+    month: parsed.month,
+    day: parsed.day,
+  };
+};
+
+/**
+ * Memeriksa apakah aset masuk dalam rentang periode cetak laporan:
+ * - Jika tahun dipilih (mis. 2026) & tanggal cetak 30 Juni -> hanya 01 Januari 2026 s.d. 30 Juni 2026.
+ * - Jika seluruh tahun anggaran (year === 0) & tanggal cetak 30 Juni 2026 -> seluruh aset s.d. 30 Juni 2026.
+ */
+export const isAsetWithinReportPeriod = (
+  aset: Aset,
+  selectedYear: number,
+  tanggalCetak?: string | Date
+): boolean => {
+  if (aset.status === 'terhapus') return false;
+
+  const cutoff = getReportCutoffInfo(selectedYear, tanggalCetak);
+  const parsedBukti = parseFlexibleIndonesianDate(aset.bukti?.tanggal);
+  const assetYear = Number(aset.tahunPerolehan) || parsedBukti?.year || 0;
+
+  let effectiveDate = parsedBukti;
+  if (!effectiveDate && aset.createdAt) {
+    const parsedCreated = parseFlexibleIndonesianDate(aset.createdAt);
+    if (parsedCreated && (!assetYear || parsedCreated.year === assetYear)) {
+      effectiveDate = parsedCreated;
+    }
+  }
+
+  if (selectedYear && selectedYear > 0) {
+    if (assetYear !== selectedYear) return false;
+    if (!effectiveDate) return true;
+    if (effectiveDate.month > cutoff.month) return false;
+    if (effectiveDate.month === cutoff.month && effectiveDate.day > cutoff.day) return false;
+    return true;
+  }
+
+  // Seluruh Tahun Anggaran: seluruh tahun < cutoff.year masuk; pada tahun === cutoff.year dibatasi s.d. bulan & tanggal cetak
+  if (assetYear > cutoff.year) return false;
+  if (assetYear < cutoff.year) return true;
+  if (!effectiveDate) return true;
+  if (effectiveDate.month > cutoff.month) return false;
+  if (effectiveDate.month === cutoff.month && effectiveDate.day > cutoff.day) return false;
+  return true;
 };
 
 export const formatTanggalWaktuIndonesia = (
@@ -672,7 +845,7 @@ export const generatePermendagriPDF = async (options: PermendagriPdfOptions): Pr
     year,
     asets,
     isPrintedByAdmin = false,
-    tanggalCetak = '2026-12-31',
+    tanggalCetak = getTodayLocalDateString(),
     camatName = 'MESRAWAN HAREFA, S.Pd., M.M.',
     camatPangkat = 'Pembina, IV/a',
     camatNip = '19780512 200501 1 008',
@@ -680,6 +853,8 @@ export const generatePermendagriPDF = async (options: PermendagriPdfOptions): Pr
     tempatSurat = 'Tetesua',
     kodePosKecamatan = '22863',
   } = options;
+
+  const cutoffInfo = getReportCutoffInfo(year, tanggalCetak);
 
   const [{ default: JsPDF }, { default: autoTable }] = await Promise.all([
     import('jspdf'),
@@ -756,7 +931,7 @@ export const generatePermendagriPDF = async (options: PermendagriPdfOptions): Pr
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.setTextColor(0, 0, 0);
-    const yearLabel = !year || year === 0 ? 'SELURUH TAHUN ANGGARAN' : `PER 31 DESEMBER ${year}`;
+    const yearLabel = cutoffInfo.titleSuffix;
     const titleText = isAllDesaMode
       ? `REKAPITULASI ASET TETAP DESA SE-KECAMATAN SIROMBU ${yearLabel}`
       : `RINCIAN ASET TETAP DESA ${yearLabel}`;
@@ -823,7 +998,7 @@ export const generatePermendagriPDF = async (options: PermendagriPdfOptions): Pr
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.setTextColor(0, 0, 0);
-    const yearLabelDesa = !year || year === 0 ? 'SELURUH TAHUN ANGGARAN' : `PER 31 DESEMBER ${year}`;
+    const yearLabelDesa = cutoffInfo.titleSuffix;
     doc.text(`RINCIAN ASET TETAP DESA ${yearLabelDesa}`, 148.5, 33.5, { align: 'center' });
 
     doc.setFont('helvetica', 'italic');
@@ -847,7 +1022,7 @@ export const generatePermendagriPDF = async (options: PermendagriPdfOptions): Pr
     // =========================================================================
     allDesas.forEach((d, dIdx) => {
       const activeDesaAsets = asets.filter(
-        (a) => a.desaId === d.id && (!year || year === 0 ? true : a.tahunPerolehan === year) && a.status !== 'terhapus'
+        (a) => a.desaId === d.id && isAsetWithinReportPeriod(a, year, tanggalCetak)
       );
       const desaTotal = activeDesaAsets.reduce((sum, a) => sum + (a.nilaiPerolehan || 0), 0);
       grandTotal += desaTotal;
@@ -922,14 +1097,14 @@ export const generatePermendagriPDF = async (options: PermendagriPdfOptions): Pr
     // MODE DESA TUNGGAL (FORMAT 10 KOLOM RESMI - HANYA DATA YANG ADA TANPA DST)
     // =========================================================================
     const activeAsets = asets.filter(
-      (a) => a.desaId === desa?.id && (!year || year === 0 ? true : a.tahunPerolehan === year) && a.status !== 'terhapus'
+      (a) => a.desaId === desa?.id && isAsetWithinReportPeriod(a, year, tanggalCetak)
     );
 
     if (activeAsets.length === 0) {
       tableBody.push([
         { content: '-', styles: { halign: 'center', textColor: [140, 140, 140] } },
         {
-          content: 'Belum ada data aset tetap yang tercatat pada tahun anggaran ini',
+          content: `Belum ada data aset tetap tercatat pada periode ${cutoffInfo.periodRangeLabel}`,
           colSpan: 6,
           styles: { fontStyle: 'italic', textColor: [140, 140, 140] },
         },
@@ -976,8 +1151,8 @@ export const generatePermendagriPDF = async (options: PermendagriPdfOptions): Pr
 
   // Grand Total Row
   const totalLabel = isAllDesaMode
-    ? `TOTAL KESELURUHAN ASET DESA SE-KECAMATAN SIROMBU (25 DESA) ${!year || year === 0 ? '(SELURUH TAHUN ANGGARAN)' : `PER 31 DESEMBER ${year}`}`
-    : `Total Nilai Aset Tetap ${!year || year === 0 ? '(Seluruh Tahun Anggaran)' : `per 31 Desember ${year}`}`;
+    ? `TOTAL KESELURUHAN ASET DESA SE-KECAMATAN SIROMBU (25 DESA) ${cutoffInfo.titleSuffix}`
+    : `Total Nilai Aset Tetap ${cutoffInfo.totalSuffix}`;
 
   tableBody.push([
     {
@@ -1150,28 +1325,44 @@ export const exportToPermendagriPDF = async (
       camatName,
       camatNip,
       camatPangkat,
-      tanggalCetak: tanggalCetak || '2026-12-31',
+      tanggalCetak: tanggalCetak || getTodayLocalDateString(),
     };
   } else {
-    options = desaOrOptions as PermendagriPdfOptions;
+    options = {
+      ...(desaOrOptions as PermendagriPdfOptions),
+      tanggalCetak: (desaOrOptions as PermendagriPdfOptions).tanggalCetak || getTodayLocalDateString(),
+    };
   }
 
   const doc = await generatePermendagriPDF(options);
+  const cutoffInfo = getReportCutoffInfo(options.year, options.tanggalCetak);
   const prefix = options.isAllDesaMode
     ? 'Laporan_Rekapitulasi_Aset_Semua_Desa_Sirombu'
     : `Laporan_Aset_${options.desa?.name?.replace(/\s+/g, '_') || 'Desa'}`;
-  doc.save(`${prefix}_Permendagri_20_2018_${options.year}.pdf`);
+  doc.save(`${prefix}_Permendagri_20_2018_${cutoffInfo.cutoffDateIso}.pdf`);
 };
 
-export const exportToCSV = (desa: Desa, year: number, asets: Aset[]) => {
-  const activeAsets = asets.filter(
-    (a) => a.desaId === desa.id && (!year || year === 0 ? true : a.tahunPerolehan === year) && a.status !== 'terhapus'
+export const exportToCSV = (
+  desa: Desa,
+  year: number,
+  asets: Aset[],
+  tanggalCetak?: string | Date,
+  isAllDesaMode: boolean = false
+) => {
+  const effectiveDate = tanggalCetak || getTodayLocalDateString();
+  const cutoffInfo = getReportCutoffInfo(year, effectiveDate);
+  const activeAsets = asets.filter((a) =>
+    isAllDesaMode
+      ? isAsetWithinReportPeriod(a, year, effectiveDate)
+      : a.desaId === desa.id && isAsetWithinReportPeriod(a, year, effectiveDate)
   );
 
-  const yearTitle = !year || year === 0 ? 'Seluruh Tahun Anggaran' : `per 31 Desember ${year}`;
-  let csvContent = `PEMERINTAH ${desa.name}\n`;
+  let csvContent = isAllDesaMode
+    ? `PEMERINTAH KABUPATEN NIAS BARAT - KECAMATAN SIROMBU (SELURUH DESA)\n`
+    : `PEMERINTAH ${desa.name}\n`;
   csvContent += `Kecamatan Sirombu, Kabupaten Nias Barat\n`;
-  csvContent += `Rincian Aset Tetap Desa ${yearTitle}\n`;
+  csvContent += `Rincian Aset Tetap Desa ${cutoffInfo.totalSuffix}\n`;
+  csvContent += `Periode Data: ${cutoffInfo.periodRangeLabel}\n`;
   csvContent += `Sesuai Format Lampiran Permendagri Nomor 20 Tahun 2018\n\n`;
   csvContent += `No,Klasifikasi Aset,Nama / Identitas Aset,Bukti Kepemilikan Jenis,Nomor Bukti,Tanggal Bukti,Kode Aset Tetap,Tahun Perolehan,Nilai Perolehan (Rp),Kondisi,Sumber Dana,Lokasi/Volume,Keterangan\n`;
 
@@ -1197,8 +1388,8 @@ export const exportToCSV = (desa: Desa, year: number, asets: Aset[]) => {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  const cleanDesaName = (desa?.name || 'Desa').replace(/\s+/g, '_');
-  link.setAttribute('download', `Rincian_Aset_${cleanDesaName}_${year}.csv`);
+  const cleanDesaName = isAllDesaMode ? 'Semua_Desa_Sirombu' : (desa?.name || 'Desa').replace(/\s+/g, '_');
+  link.setAttribute('download', `Rincian_Aset_${cleanDesaName}_${cutoffInfo.cutoffDateIso}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

@@ -12,6 +12,9 @@ import {
   KLASIFIKASI_LIST,
   ROMAN_KLASIFIKASI,
   formatKeteranganWithSpecs,
+  getTodayLocalDateString,
+  getReportCutoffInfo,
+  isAsetWithinReportPeriod,
 } from '../utils/reportGenerator';
 import { NiasBaratLogo } from './NiasBaratLogo';
 import { PdfPreviewModal } from './PdfPreviewModal';
@@ -50,8 +53,13 @@ export const LaporanPermendagriView: React.FC = () => {
   // Filter default aset di Rekap Aset Desa adalah 0 ("(Seluruh tahun anggaran)") baik di akun admin maupun desa.
   // State lokal ini menjaga agar pilihan filter tahun (misal 2025) tidak kembali ke 2026 dalam beberapa detik akibat poller latar belakang.
   const [selectedYear, setSelectedYear] = useState<number>(0);
-  const [tanggalCetak, setTanggalCetak] = useState('2026-12-31');
+  const [tanggalCetak, setTanggalCetak] = useState<string>(() => getTodayLocalDateString());
   const [showPdfPreview, setShowPdfPreview] = useState(false);
+
+  const cutoffInfo = useMemo(
+    () => getReportCutoffInfo(selectedYear, tanggalCetak),
+    [selectedYear, tanggalCetak]
+  );
 
   // All desa mode is active when an admin or inspektorat selects "all"
   const isAllDesaMode = canViewAllDesa && selectedDesaFilter === 'all';
@@ -65,15 +73,13 @@ export const LaporanPermendagriView: React.FC = () => {
 
   const currentDesa = desas.find((d) => d.id === currentDesaId) || desas[20] || desas[0] || INITIAL_DESA_LIST[20] || INITIAL_DESA_LIST[0];
 
-  // Filter assets for this view:
-  // - If selectedYear > 0 (e.g. 2025): Show ONLY assets acquired in that specific year (tahunPerolehan === selectedYear)
-  // - If selectedYear === 0: Show assets across ALL years (Seluruh Tahun Anggaran)
+  // Filter assets for this view based on Tahun Anggaran + batas Tanggal Cetak:
+  // - Jika selectedYear > 0 (mis. 2026) & tanggalCetak 30 Juni -> data 01 Januari 2026 s.d. 30 Juni 2026 (bulan Juli ke atas tidak ikut)
+  // - Jika selectedYear === 0 -> seluruh tahun anggaran s.d. tanggalCetak
   const reportAsets = useMemo(() => {
-    const filterByYear = (a: Aset) => (selectedYear > 0 ? a.tahunPerolehan === selectedYear : true);
-
     if (isAllDesaMode) {
       return asets
-        .filter((a) => filterByYear(a) && a.status !== 'terhapus')
+        .filter((a) => isAsetWithinReportPeriod(a, selectedYear, tanggalCetak))
         .sort((a, b) => {
           if (a.desaName !== b.desaName) {
             return (a.desaName || '').localeCompare(b.desaName || '');
@@ -85,13 +91,13 @@ export const LaporanPermendagriView: React.FC = () => {
     }
 
     return asets
-      .filter((a) => a.desaId === currentDesaId && filterByYear(a) && a.status !== 'terhapus')
+      .filter((a) => a.desaId === currentDesaId && isAsetWithinReportPeriod(a, selectedYear, tanggalCetak))
       .sort((a, b) => {
         const orderA = KLASIFIKASI_LIST.indexOf((a.klasifikasi || '').replace(/^[I|V|X]+\.\s*/, '') as any);
         const orderB = KLASIFIKASI_LIST.indexOf((b.klasifikasi || '').replace(/^[I|V|X]+\.\s*/, '') as any);
         return orderA - orderB;
       });
-  }, [asets, currentDesaId, isAllDesaMode, selectedYear]);
+  }, [asets, currentDesaId, isAllDesaMode, selectedYear, tanggalCetak]);
 
   // Aggregate stats
   const totalValuation = reportAsets.reduce((sum, item) => sum + (item.nilaiPerolehan || 0), 0);
@@ -149,7 +155,7 @@ export const LaporanPermendagriView: React.FC = () => {
 
   // Handle CSV Export
   const handleExportCSV = () => {
-    exportToCSV(currentDesa, selectedYear, reportAsets);
+    exportToCSV(currentDesa, selectedYear, reportAsets, tanggalCetak, isAllDesaMode);
   };
 
   // Handle Print -> Opens interactive PDF Preview before printing/downloading
@@ -184,7 +190,7 @@ export const LaporanPermendagriView: React.FC = () => {
               : `Laporan Penatausahaan Aset Tetap • ${currentDesa.name}`}
           </h2>
           <p className="text-xs text-slate-400">
-            {selectedYear > 0 ? `Per 31 Desember ${selectedYear}` : '(Seluruh tahun anggaran)'} • {isAllDesaMode ? 'Memuat seluruh aset 25 desa dikelompokkan per desa' : 'Format resmi penatausahaan aset tetap desa'}.
+            Periode data: <span className="text-amber-300 font-semibold">{cutoffInfo.periodRangeLabel}</span> • {isAllDesaMode ? 'Memuat seluruh aset 25 desa dikelompokkan per desa' : 'Format resmi penatausahaan aset tetap desa'}.
           </p>
         </div>
 
@@ -274,20 +280,33 @@ export const LaporanPermendagriView: React.FC = () => {
           </div>
 
           {/* Menu Tanggal Cetak */}
-          <div className="flex items-center gap-2 bg-slate-900 border border-amber-500/40 rounded-xl px-3 py-1.5 text-xs text-slate-300 shadow-sm shadow-amber-500/10">
+          <div className="flex items-center flex-wrap gap-2 bg-slate-900 border border-amber-500/40 rounded-xl px-3 py-1.5 text-xs text-slate-300 shadow-sm shadow-amber-500/10">
             <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             <span className="text-slate-400 font-medium">Tanggal Cetak:</span>
             <input
               type="date"
               value={tanggalCetak}
-              onChange={(e) => setTanggalCetak(e.target.value)}
+              onChange={(e) => setTanggalCetak(e.target.value || getTodayLocalDateString())}
               className="bg-slate-950 text-amber-300 font-bold px-2 py-0.5 rounded border border-slate-700 text-xs focus:outline-none focus:border-amber-400 cursor-pointer"
-              title="Atur Tanggal Cetak yang Tertera pada Tanda Tangan"
+              title="Batas tanggal data aset yang dicetak (01 Januari s.d. tanggal ini) sekaligus tanggal tanda tangan"
             />
+            {tanggalCetak !== getTodayLocalDateString() && (
+              <button
+                type="button"
+                onClick={() => setTanggalCetak(getTodayLocalDateString())}
+                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-amber-300 border border-slate-700 transition-colors cursor-pointer"
+                title="Kembalikan ke tanggal hari ini sesuai perangkat"
+              >
+                Hari Ini
+              </button>
+            )}
             <span className="text-[11px] text-amber-400/90 font-medium hidden sm:inline">
-              ({canViewAllDesa ? 'Tetesua' : formatNamaDesaTitleCase(currentDesa?.name)}, {formatTanggalIndonesia(tanggalCetak)})
+              ({canViewAllDesa ? tempatSurat : formatNamaDesaTitleCase(currentDesa?.name)}, {formatTanggalIndonesia(tanggalCetak)})
             </span>
           </div>
+        </div>
+        <div className="text-[11px] text-slate-400 bg-slate-900/70 border border-slate-800 rounded-xl px-3 py-1.5">
+          Rentang cetak: <strong className="text-emerald-300">{cutoffInfo.periodRangeLabel}</strong> ({reportAsets.length} aset)
         </div>
       </div>
 
@@ -347,8 +366,8 @@ export const LaporanPermendagriView: React.FC = () => {
           <div className="pt-3 text-center">
             <h1 className="text-xs sm:text-sm font-black uppercase text-black tracking-wide">
               {isAllDesaMode
-                ? `REKAPITULASI ASET TETAP DESA SE-KECAMATAN SIROMBU ${selectedYear > 0 ? `PER 31 DESEMBER ${selectedYear}` : 'SELURUH TAHUN ANGGARAN'}`
-                : `RINCIAN ASET TETAP DESA ${selectedYear > 0 ? `PER 31 DESEMBER ${selectedYear}` : 'SELURUH TAHUN ANGGARAN'}`}
+                ? `REKAPITULASI ASET TETAP DESA SE-KECAMATAN SIROMBU ${cutoffInfo.titleSuffix}`
+                : `RINCIAN ASET TETAP DESA ${cutoffInfo.titleSuffix}`}
             </h1>
             <p className="text-[10px] italic text-slate-600 mt-0.5">
               (Format Standar Berdasarkan Lampiran Permendagri Nomor 20 Tahun 2018 tentang Pengelolaan Keuangan & Aset Desa)
@@ -436,9 +455,7 @@ export const LaporanPermendagriView: React.FC = () => {
               {isAllDesaMode ? (
                 // TAMPILAN SEMUA DESA (DIKELOMPOKKAN PER DESA DENGAN ACCORDION)
                 desas.map((d, dIdx) => {
-                  const desaItems = asets.filter(
-                    (a) => a.desaId === d.id && (selectedYear > 0 ? a.tahunPerolehan === selectedYear : true) && a.status !== 'terhapus'
-                  );
+                  const desaItems = reportAsets.filter((a) => a.desaId === d.id);
                   const desaSubtotal = desaItems.reduce((s, a) => s + (a.nilaiPerolehan || 0), 0);
                   const isExpanded = Boolean(expandedDesas[d.id]);
 
@@ -500,7 +517,7 @@ export const LaporanPermendagriView: React.FC = () => {
                           <tr>
                             <td className="py-3 px-2 text-center text-slate-600 font-mono text-[11px] border-r border-slate-800">-</td>
                             <td colSpan={6} className="py-3 px-3 italic text-slate-500 border-r border-slate-800">
-                              Belum ada aset tetap tercatat pada {selectedYear > 0 ? `tahun anggaran ${selectedYear}` : 'seluruh tahun anggaran'}
+                              Belum ada aset tetap tercatat pada periode {cutoffInfo.periodRangeLabel}
                             </td>
                             <td className="py-3 px-3 text-right text-slate-500 font-mono border-r border-slate-800">0</td>
                             <td className="py-3 px-2 text-center text-slate-500 border-r border-slate-800">-</td>
@@ -589,7 +606,7 @@ export const LaporanPermendagriView: React.FC = () => {
                   <tr>
                     <td className="py-4 px-2 text-center text-slate-500 font-mono text-[11px] border-r border-slate-800">-</td>
                     <td colSpan={6} className="py-4 px-3 text-slate-400 italic text-center border-r border-slate-800">
-                      Belum ada data aset tetap yang tercatat pada tahun anggaran ini
+                      Belum ada data aset tetap yang tercatat pada periode {cutoffInfo.periodRangeLabel}
                     </td>
                     <td className="py-4 px-3 text-right font-mono text-slate-500 border-r border-slate-800">0</td>
                     <td className="py-4 px-2 text-center text-slate-500 border-r border-slate-800">-</td>
@@ -677,10 +694,8 @@ export const LaporanPermendagriView: React.FC = () => {
               <tr>
                 <td colSpan={7} className="py-3 px-3 text-right uppercase tracking-wider text-amber-400">
                   {isAllDesaMode
-                    ? 'Total Nilai Perolehan Seluruh Desa se-Kecamatan Sirombu:'
-                    : selectedYear > 0
-                    ? `Total Nilai Aset Tetap per 31 Desember ${selectedYear}:`
-                    : 'Total Nilai Seluruh Aset Tetap:'}
+                    ? `Total Nilai Perolehan Seluruh Desa se-Kecamatan Sirombu ${cutoffInfo.totalSuffix}:`
+                    : `Total Nilai Aset Tetap ${cutoffInfo.totalSuffix}:`}
                 </td>
                 <td className="py-3 px-3 text-right font-mono text-emerald-400 text-sm">
                   {formatNumber(totalValuation)}

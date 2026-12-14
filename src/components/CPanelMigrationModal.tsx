@@ -64,10 +64,21 @@ export const CPanelMigrationModal: React.FC<CPanelMigrationModalProps> = ({ isOp
   } | null>(null);
   const [fullBackupProgress, setFullBackupProgress] = useState<string | null>(null);
 
+  const isCpanelProd =
+    typeof window !== 'undefined' && window.location.hostname.includes('sipadessirombu');
+
   useEffect(() => {
     if (!isOpen) return;
-    fetch('/api/zip-info', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
+    const zipInfoUrl = isCpanelProd
+      ? `/cpanel-api.php?action=zip_info&_t=${Date.now()}`
+      : `/api/zip-info?_t=${Date.now()}`;
+    fetch(zipInfoUrl, { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return null;
+        return res.json();
+      })
       .then((info) => {
         if (info && info.exists && typeof info.sizeBytes === 'number') {
           setZipSizeKB((info.sizeBytes / 1024).toFixed(1));
@@ -75,8 +86,16 @@ export const CPanelMigrationModal: React.FC<CPanelMigrationModalProps> = ({ isOp
       })
       .catch(() => {});
 
-    fetch('/api/full-backup-info', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
+    const fullInfoUrl = isCpanelProd
+      ? `/cpanel-api.php?action=full_backup_info&_t=${Date.now()}`
+      : `/api/full-backup-info?_t=${Date.now()}`;
+    fetch(fullInfoUrl, { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return null;
+        return res.json();
+      })
       .then((info) => {
         if (info && info.exists) {
           setFullBackupInfo({
@@ -87,7 +106,7 @@ export const CPanelMigrationModal: React.FC<CPanelMigrationModalProps> = ({ isOp
         }
       })
       .catch(() => {});
-  }, [isOpen]);
+  }, [isOpen, isCpanelProd]);
 
   useEffect(() => {
     if (cpanelUrl) {
@@ -271,17 +290,37 @@ export const CPanelMigrationModal: React.FC<CPanelMigrationModalProps> = ({ isOp
   const handleDownloadFullBackup = async () => {
     try {
       setDownloadingFile('sipades-full-backup-sirombu.zip');
-      setFullBackupProgress('Memeriksa ukuran berkas Full Backup...');
+      setFullBackupProgress('Menyusun arsip Full Backup terbaru di server (Aplikasi + DB + Semua Foto)...');
 
-      const infoRes = await fetch('/api/full-backup-info', { cache: 'no-store' });
-      if (!infoRes.ok) throw new Error(`Info backup gagal (HTTP ${infoRes.status})`);
-      const info = await infoRes.json();
+      const infoUrl = isCpanelProd
+        ? `/cpanel-api.php?action=full_backup_info&build=1&_t=${Date.now()}`
+        : `/api/full-backup-info?build=1&_t=${Date.now()}`;
+
+      const infoRes = await fetch(infoUrl, { cache: 'no-store' });
+      const infoText = await infoRes.text();
+      let info: any = null;
+      try {
+        info = JSON.parse(infoText);
+      } catch {
+        throw new Error(
+          'Endpoint Full Backup di cPanel belum diperbarui. Silakan unggah & ekstrak paket sipades-web-sirombu.zip terbaru ke public_html terlebih dahulu.'
+        );
+      }
+      if (!infoRes.ok || info?.status === 'error') {
+        throw new Error(info?.error || info?.message || `Info backup gagal (HTTP ${infoRes.status})`);
+      }
       const totalBytes: number = info.sizeBytes;
-      if (!totalBytes || totalBytes < 100000) {
+      if (!totalBytes || totalBytes < 50000) {
         throw new Error('Berkas Full Backup belum tersedia di server.');
       }
 
-      const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB per chunk (aman dari batas 32 MB Cloud Run)
+      setFullBackupInfo({
+        sizeMB: info.sizeMB,
+        totalAsets: info.totalAsets || 0,
+        totalPhotos: info.totalPhotos || 0,
+      });
+
+      const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB per chunk
       const totalMB = (totalBytes / (1024 * 1024)).toFixed(1);
       const chunks: Uint8Array[] = [];
       let received = 0;
@@ -293,10 +332,10 @@ export const CPanelMigrationModal: React.FC<CPanelMigrationModalProps> = ({ isOp
 
         for (let attempt = 1; attempt <= 3; attempt++) {
           try {
-            const res = await fetch(
-              `/api/download-full-backup-chunk?offset=${offset}&length=${len}&_t=${Date.now()}`,
-              { cache: 'no-store' }
-            );
+            const chunkUrl = isCpanelProd
+              ? `/cpanel-api.php?action=full_backup_chunk&offset=${offset}&length=${len}&_t=${Date.now()}`
+              : `/api/download-full-backup-chunk?offset=${offset}&length=${len}&_t=${Date.now()}`;
+            const res = await fetch(chunkUrl, { cache: 'no-store' });
             if (!res.ok) {
               lastErr = `HTTP ${res.status}`;
             } else {
@@ -358,7 +397,7 @@ export const CPanelMigrationModal: React.FC<CPanelMigrationModalProps> = ({ isOp
         // 1. Ambil paket ZIP murni via API Base64 JSON (kebal terhadap pemotongan / error proxy iframe)
         try {
           setZipProgress('Mengunduh paket ZIP utuh (100% lengkap)...');
-          const res = await fetch('/api/zip-base64');
+          const res = await fetch(`/api/zip-base64?t=${Date.now()}`, { cache: 'no-store' });
           if (res.ok) {
             const json = await res.json();
             if (json.success && json.base64) {
@@ -663,7 +702,7 @@ export const CPanelMigrationModal: React.FC<CPanelMigrationModalProps> = ({ isOp
               <Download className={`w-4 h-4 ${downloadingFile === 'sipades-full-backup-sirombu.zip' ? 'animate-bounce' : ''}`} />
               {downloadingFile === 'sipades-full-backup-sirombu.zip'
                 ? 'Mengunduh Full Backup...'
-                : `Unduh Full Backup Migrasi (.ZIP${fullBackupInfo ? ` ~${fullBackupInfo.sizeMB} MB` : ''})`}
+                : `Unduh Full Backup Migrasi (.ZIP${fullBackupInfo && Number(fullBackupInfo.sizeMB) > 0 ? ` ~${fullBackupInfo.sizeMB} MB` : ''})`}
             </button>
             <span className="text-[11px] text-slate-400">
               Simpan di laptop/Google Drive • Cukup ekstrak 1x ke <code className="text-emerald-300">public_html</code> hosting baru

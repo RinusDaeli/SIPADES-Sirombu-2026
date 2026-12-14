@@ -10,6 +10,9 @@ import {
   formatNumber,
   ROMAN_KLASIFIKASI,
   formatKeteranganWithSpecs,
+  getTodayLocalDateString,
+  getReportCutoffInfo,
+  isAsetWithinReportPeriod,
 } from '../utils/reportGenerator';
 import { NiasBaratLogo } from './NiasBaratLogo';
 import {
@@ -78,10 +81,12 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
   const effectiveTempatSurat = tempatSurat || kecamatanProfile.tempatSurat || 'Tetesua';
   const effectiveKodePosKecamatan = kodePosKecamatan || kecamatanProfile.kodePos;
 
-  // Calculate filtered assets and totals
+  const cutoffInfo = getReportCutoffInfo(year, tanggalCetak);
+
+  // Calculate filtered assets and totals using cut-off period
   const relevantAsets = isAllDesaMode
-    ? asets.filter((a) => (!year || year === 0 ? true : a.tahunPerolehan === year) && a.status !== 'terhapus')
-    : asets.filter((a) => a.desaId === desa?.id && (!year || year === 0 ? true : a.tahunPerolehan === year) && a.status !== 'terhapus');
+    ? asets.filter((a) => isAsetWithinReportPeriod(a, year, tanggalCetak))
+    : asets.filter((a) => a.desaId === desa?.id && isAsetWithinReportPeriod(a, year, tanggalCetak));
 
   const totalNilai = relevantAsets.reduce((sum, item) => sum + (item.nilaiPerolehan || 0), 0);
 
@@ -183,7 +188,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
         ? 'Laporan_Rekapitulasi_Aset_Semua_Desa_Sirombu'
         : `Laporan_Aset_${(desa?.name || 'Desa').replace(/\s+/g, '_')}`;
 
-      doc.save(`${prefix}_Permendagri_20_2018_${year}.pdf`);
+      doc.save(`${prefix}_Permendagri_20_2018_${cutoffInfo.cutoffDateIso}.pdf`);
     } catch (err) {
       console.error('Download PDF error:', err);
       alert('Gagal mengunduh berkas PDF. Silakan coba kembali.');
@@ -220,8 +225,8 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
                 {isAllDesaMode
-                  ? `25 Desa Se-Kecamatan Sirombu • Total Nilai: ${formatRupiah(totalNilai)}`
-                  : `${desa?.name} • ${!year || year === 0 ? 'Seluruh Tahun Anggaran' : `TA ${year}`} • Total Nilai: ${formatRupiah(totalNilai)}`}
+                  ? `25 Desa Se-Kecamatan Sirombu • ${cutoffInfo.periodRangeLabel} • Total Nilai: ${formatRupiah(totalNilai)}`
+                  : `${desa?.name} • ${cutoffInfo.periodRangeLabel} • Total Nilai: ${formatRupiah(totalNilai)}`}
               </p>
             </div>
           </div>
@@ -236,9 +241,9 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                 <input
                   type="date"
                   value={tanggalCetak}
-                  onChange={(e) => onTanggalCetakChange(e.target.value)}
+                  onChange={(e) => onTanggalCetakChange(e.target.value || getTodayLocalDateString())}
                   className="bg-transparent text-amber-300 font-bold text-xs focus:outline-none cursor-pointer pt-0.5"
-                  title="Ubah Tanggal Cetak"
+                  title="Ubah Tanggal Cetak (memfilter data aset s.d. tanggal ini)"
                 />
               </div>
             </div>
@@ -317,7 +322,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
           </div>
 
           <div className="text-[11px] text-slate-300">
-            Tempat & Tanggal Tertera: <strong className="text-amber-400">{isPrintedByAdmin ? 'Tetesua' : formatNamaDesaTitleCase(desa?.name)}, {formattedTanggalCetak}</strong>
+            Tempat & Tanggal Tertera: <strong className="text-amber-400">{isPrintedByAdmin ? effectiveTempatSurat : formatNamaDesaTitleCase(desa?.name)}, {formattedTanggalCetak}</strong>
           </div>
         </div>
 
@@ -382,8 +387,8 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
               <div className="text-center my-3">
                 <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wide">
                   {isAllDesaMode
-                    ? `REKAPITULASI ASET TETAP DESA SE-KECAMATAN SIROMBU ${!year || year === 0 ? 'SELURUH TAHUN ANGGARAN' : `PER 31 DESEMBER ${year}`}`
-                    : `RINCIAN ASET TETAP DESA ${!year || year === 0 ? 'SELURUH TAHUN ANGGARAN' : `PER 31 DESEMBER ${year}`}`}
+                    ? `REKAPITULASI ASET TETAP DESA SE-KECAMATAN SIROMBU ${cutoffInfo.titleSuffix}`
+                    : `RINCIAN ASET TETAP DESA ${cutoffInfo.titleSuffix}`}
                 </h2>
                 <p className="text-[9.5px] italic text-gray-700 mt-0.5">
                   (Format Standar Berdasarkan Lampiran Permendagri Nomor 20 Tahun 2018 tentang Pengelolaan Keuangan & Aset Desa)
@@ -427,9 +432,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                   {isAllDesaMode ? (
                     // MODE SEMUA DESA (DIKELOMPOKKAN SESUAI DESA)
                     allDesas.map((d, dIdx) => {
-                      const desaItems = asets.filter(
-                        (a) => a.desaId === d.id && (!year || year === 0 ? true : a.tahunPerolehan === year) && a.status !== 'terhapus'
-                      );
+                      const desaItems = relevantAsets.filter((a) => a.desaId === d.id);
                       const desaSubtotal = desaItems.reduce((s, a) => s + (a.nilaiPerolehan || 0), 0);
 
                       return (
@@ -450,7 +453,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                             <tr>
                               <td className="border border-black text-center text-gray-400 py-1">-</td>
                               <td className="border border-black px-2 py-1 italic text-gray-400" colSpan={6}>
-                                Belum ada aset tetap tercatat pada {!year || year === 0 ? 'seluruh tahun anggaran' : `tahun anggaran ${year}`}
+                                Belum ada aset tetap tercatat pada periode {cutoffInfo.periodRangeLabel}
                               </td>
                               <td className="border border-black text-right text-gray-400 py-1">0</td>
                               <td className="border border-black text-center text-gray-400 py-1">-</td>
@@ -504,7 +507,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                       <tr>
                         <td className="border border-black text-center py-2 text-gray-400 font-mono">-</td>
                         <td colSpan={6} className="border border-black px-2 py-2 italic text-gray-400">
-                          Belum ada data aset tetap yang tercatat pada {!year || year === 0 ? 'seluruh tahun anggaran' : `tahun anggaran ${year}`}
+                          Belum ada data aset tetap yang tercatat pada periode {cutoffInfo.periodRangeLabel}
                         </td>
                         <td className="border border-black px-2 py-2 text-right font-bold text-gray-400">0</td>
                         <td className="border border-black text-center py-2 text-gray-400">-</td>
@@ -559,8 +562,8 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                   <tr className="bg-slate-200 font-bold border-t-2 border-b-2 border-black">
                     <td colSpan={7} className="border border-black px-3 py-1.5 text-left uppercase">
                       {isAllDesaMode
-                        ? `TOTAL KESELURUHAN ASET DESA SE-KECAMATAN SIROMBU (25 DESA) ${!year || year === 0 ? '(SELURUH TAHUN ANGGARAN)' : `PER 31 DESEMBER ${year}`}`
-                        : `Total Nilai Aset Tetap ${!year || year === 0 ? '(Seluruh Tahun Anggaran)' : `per 31 Desember ${year}`}`}
+                        ? `TOTAL KESELURUHAN ASET DESA SE-KECAMATAN SIROMBU (25 DESA) ${cutoffInfo.titleSuffix}`
+                        : `Total Nilai Aset Tetap ${cutoffInfo.totalSuffix}`}
                     </td>
                     <td className="border border-black px-2 py-1.5 text-right font-black">
                       {formatNumber(totalNilai)}

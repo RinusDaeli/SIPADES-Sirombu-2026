@@ -3,6 +3,7 @@ import http from 'http';
 import https from 'https';
 import path from 'path';
 import fs from 'fs';
+import AdmZip from 'adm-zip';
 import { createServer as createViteServer } from 'vite';
 import {
   INITIAL_DESA_LIST,
@@ -1548,12 +1549,152 @@ async function startServer() {
     });
   });
 
+  const countPhotosInDir = (dir: string): number => {
+    if (!fs.existsSync(dir)) return 0;
+    let count = 0;
+    const walk = (d: string) => {
+      for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+        const full = path.join(d, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.isFile() && !['.htaccess', 'index.html', 'index.php'].includes(entry.name.toLowerCase())) {
+          count++;
+        }
+      }
+    };
+    try { walk(dir); } catch {}
+    return count;
+  };
+
+  const buildFullBackupZipOnServer = (): { sizeBytes: number; sizeMB: string; totalAsets: number; totalPhotos: number; totalFiles: number; modified: string } => {
+    const zipPath = path.join(process.cwd(), 'public/sipades-full-backup-sirombu.zip');
+    const tmpZipPath = `${zipPath}.tmp`;
+    const distDir = path.join(process.cwd(), 'dist');
+    const uploadsDir = path.join(process.cwd(), 'public/uploads');
+    const zip = new AdmZip();
+    let totalFiles = 0;
+
+    const excludedRoots = new Set([
+      'server.cjs',
+      'server.cjs.map',
+      'sipades_database.json',
+      'uploads',
+      'full-backup-meta.json',
+      'cpanel-api.txt',
+    ]);
+
+    const addDir = (currentDir: string, relBase = '') => {
+      if (!fs.existsSync(currentDir)) return;
+      for (const item of fs.readdirSync(currentDir, { withFileTypes: true })) {
+        const relPath = relBase ? `${relBase}/${item.name}` : item.name;
+        const fullPath = path.join(currentDir, item.name);
+        if (relBase === '' && excludedRoots.has(item.name)) continue;
+        if (item.name.endsWith('.zip') || item.name.endsWith('.tmp') || item.name.endsWith('.lock')) continue;
+        if (relPath === 'assets/aistudio' || relPath.startsWith('assets/aistudio/')) continue;
+        if (item.isDirectory()) {
+          addDir(fullPath, relPath);
+        } else if (item.isFile()) {
+          zip.addLocalFile(fullPath, relBase);
+          totalFiles++;
+        }
+      }
+    };
+
+    if (fs.existsSync(distDir)) {
+      addDir(distDir, '');
+    }
+
+    // Include live database JSON
+    const dbJson = JSON.stringify({ ...dbState, updatedAt: new Date().toISOString() }, null, 2);
+    zip.addFile('sipades_database.json', Buffer.from(dbJson, 'utf-8'));
+    totalFiles++;
+
+    // Include all uploaded photos
+    let totalPhotos = 0;
+    const addUploads = (currentDir: string, relBase = 'uploads') => {
+      if (!fs.existsSync(currentDir)) return;
+      for (const item of fs.readdirSync(currentDir, { withFileTypes: true })) {
+        const fullPath = path.join(currentDir, item.name);
+        if (item.isDirectory()) {
+          addUploads(fullPath, `${relBase}/${item.name}`);
+        } else if (item.isFile()) {
+          zip.addLocalFile(fullPath, relBase);
+          totalFiles++;
+          if (!['.htaccess', 'index.html', 'index.php'].includes(item.name.toLowerCase())) {
+            totalPhotos++;
+          }
+        }
+      }
+    };
+    addUploads(uploadsDir, 'uploads');
+
+    const readme = [
+      '=================================================================',
+      'FULL BACKUP PINDAH HOSTING - SIPADES SIROMBU',
+      `Tanggal Backup: ${new Date().toISOString()}`,
+      `Total Aset: ${dbState.asets.length} | Total Foto Uploads: ${totalPhotos}`,
+      '=================================================================',
+      '',
+      'CARA PINDAH KE HOSTING CPANEL BARU:',
+      '1. Masuk ke cPanel hosting baru -> File Manager -> public_html.',
+      '2. Upload file sipades-full-backup-sirombu.zip ini ke public_html.',
+      '3. Klik kanan -> Extract ke /public_html.',
+      '4. Akses domain baru Anda — seluruh data aset, akun, dan foto langsung aktif.',
+    ].join('\r\n');
+    zip.addFile('PANDUAN-PINDAH-HOSTING.txt', Buffer.from(readme, 'utf-8'));
+    totalFiles++;
+
+    zip.writeZip(tmpZipPath);
+    fs.renameSync(tmpZipPath, zipPath);
+    const stat = fs.statSync(zipPath);
+    const meta = {
+      filename: 'sipades-full-backup-sirombu.zip',
+      sizeBytes: stat.size,
+      sizeMB: (stat.size / (1024 * 1024)).toFixed(2),
+      modified: stat.mtime.toISOString(),
+      totalAsets: dbState.asets.length,
+      totalPhotos,
+      totalFiles,
+    };
+    try {
+      fs.writeFileSync(path.join(process.cwd(), 'public/full-backup-meta.json'), JSON.stringify(meta, null, 2));
+    } catch {}
+    return meta;
+  };
+
   // Full Migration Backup package info and streaming download (App + Database + All Photos)
   app.get('/api/full-backup-info', (req, res) => {
     const zipPath = path.join(process.cwd(), 'public/sipades-full-backup-sirombu.zip');
-    if (!fs.existsSync(zipPath)) {
-      return res.status(404).json({ exists: false, error: 'Berkas Full Backup belum dibuat' });
+    const uploadsDir = path.join(process.cwd(), 'public/uploads');
+    const buildRequested = req.query.build === '1';
+
+    if (buildRequested) {
+      try {
+        const built = buildFullBackupZipOnServer();
+        return res.json({
+          exists: true,
+          filename: 'sipades-full-backup-sirombu.zip',
+          ...built,
+        });
+      } catch (err: any) {
+        return res.status(500).json({ exists: false, error: err?.message || 'Gagal menyusun Full Backup ZIP' });
+      }
     }
+
+    if (!fs.existsSync(zipPath)) {
+      const totalPhotos = countPhotosInDir(uploadsDir);
+      return res.json({
+        exists: true,
+        needsBuild: true,
+        filename: 'sipades-full-backup-sirombu.zip',
+        sizeBytes: 0,
+        sizeMB: 'Siap Dibuat',
+        modified: new Date().toISOString(),
+        totalAsets: dbState.asets.length,
+        totalPhotos,
+        totalFiles: 0,
+      });
+    }
+
     const stat = fs.statSync(zipPath);
     let meta: any = {};
     try {
@@ -1569,7 +1710,7 @@ async function startServer() {
       sizeMB: (stat.size / (1024 * 1024)).toFixed(2),
       modified: stat.mtime.toISOString(),
       totalAsets: meta.totalAsets ?? dbState.asets.length,
-      totalPhotos: meta.totalPhotos ?? 0,
+      totalPhotos: meta.totalPhotos ?? countPhotosInDir(uploadsDir),
       totalFiles: meta.totalFiles ?? 0,
     });
   });
@@ -1577,7 +1718,11 @@ async function startServer() {
   app.get('/api/download-full-backup', (req, res) => {
     const zipPath = path.join(process.cwd(), 'public/sipades-full-backup-sirombu.zip');
     if (!fs.existsSync(zipPath)) {
-      return res.status(404).json({ error: 'Berkas sipades-full-backup-sirombu.zip tidak ditemukan di server' });
+      try {
+        buildFullBackupZipOnServer();
+      } catch {
+        return res.status(500).json({ error: 'Gagal membuat sipades-full-backup-sirombu.zip di server' });
+      }
     }
     const stat = fs.statSync(zipPath);
     res.writeHead(200, {
