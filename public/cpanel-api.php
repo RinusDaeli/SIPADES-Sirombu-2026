@@ -1275,7 +1275,7 @@ switch ($action) {
         $uploadsDir = __DIR__ . '/uploads';
         $buildRequested = isset($_GET['build']) && $_GET['build'] === '1';
 
-        $dbNow = readDatabase($dbFile);
+        $dbNow = getDatabase($dbFile);
         $totalAsetsNow = is_array($dbNow['asets'] ?? null) ? count($dbNow['asets']) : 0;
 
         $countUploadPhotos = function ($dir) {
@@ -1301,7 +1301,7 @@ switch ($action) {
 
         $totalPhotosNow = $countUploadPhotos($uploadsDir);
 
-        $buildFullBackupNow = function () use ($zipFile, $dbFile, $uploadsDir, $totalAsetsNow, $totalPhotosNow) {
+        $buildFullBackupNow = function () use ($zipFile, $uploadsDir, $totalAsetsNow, $totalPhotosNow) {
             @set_time_limit(180);
             @ini_set('memory_limit', '512M');
 
@@ -1314,99 +1314,119 @@ switch ($action) {
                 @unlink($tmpZip);
             }
 
-            $zip = new ZipArchive();
-            if ($zip->open($tmpZip, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-                return ['ok' => false, 'error' => 'Gagal membuat berkas arsip ZIP sementara di server'];
-            }
-
-            $rootDir = __DIR__;
-            $totalFiles = 0;
-
-            $topFiles = [
-                'index.html',
-                'cpanel-api.php',
-                '.htaccess',
-                'sipades_database.json',
-                'favicon.ico',
-                'favicon.png',
-                'favicon.svg',
-                'favicon-16x16.png',
-                'favicon-32x32.png',
-                'apple-touch-icon.png',
-                'logo_nias_barat.png',
-                'logo_nias_barat.svg',
-                'robots.txt',
-                'sitemap.xml',
-            ];
-            foreach ($topFiles as $tf) {
-                $full = $rootDir . '/' . $tf;
-                if (is_file($full) && is_readable($full)) {
-                    $zip->addFile($full, $tf);
-                    $totalFiles++;
+            try {
+                $zip = new ZipArchive();
+                if ($zip->open($tmpZip, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+                    return ['ok' => false, 'error' => 'Gagal membuat berkas arsip ZIP sementara di server'];
                 }
-            }
 
-            $alreadyCompressedExt = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'pdf', 'zip', 'mp4'];
-            $addDirRecursive = function ($absDir, $relPrefix, $skipSubdir = null) use (&$zip, &$totalFiles, $alreadyCompressedExt) {
-                if (!is_dir($absDir)) return;
-                $it = new RecursiveIteratorIterator(
-                    new RecursiveDirectoryIterator($absDir, FilesystemIterator::SKIP_DOTS)
-                );
-                $baseLen = strlen(rtrim($absDir, '/\\')) + 1;
-                foreach ($it as $fileInfo) {
-                    if (!$fileInfo->isFile() || !$fileInfo->isReadable()) continue;
-                    $fullPath = $fileInfo->getPathname();
-                    $relInside = str_replace('\\', '/', substr($fullPath, $baseLen));
-                    if ($skipSubdir !== null && ($relInside === $skipSubdir || strpos($relInside, $skipSubdir . '/') === 0)) {
-                        continue;
+                $rootDir = __DIR__;
+                $totalFiles = 0;
+                $pendingBatch = 0;
+
+                $flushZipIfNeeded = function () use (&$zip, &$pendingBatch, $tmpZip) {
+                    if ($pendingBatch >= 150) {
+                        $zip->close();
+                        $zip = new ZipArchive();
+                        if ($zip->open($tmpZip) !== true) {
+                            throw new RuntimeException('Gagal membuka kembali arsip ZIP sementara saat penulisan bertahap');
+                        }
+                        $pendingBatch = 0;
                     }
-                    $ext = strtolower(pathinfo($fullPath, PATHINFO_EXTENSION));
-                    if ($ext === 'zip' || $ext === 'tmp' || $ext === 'lock') continue;
-                    $entryName = rtrim($relPrefix, '/') . '/' . $relInside;
-                    $zip->addFile($fullPath, $entryName);
-                    if (in_array($ext, $alreadyCompressedExt, true) && method_exists($zip, 'setCompressionName')) {
-                        @$zip->setCompressionName($entryName, ZipArchive::CM_STORE);
+                };
+
+                $topFiles = [
+                    'index.html',
+                    'cpanel-api.php',
+                    '.htaccess',
+                    'sipades_database.json',
+                    'favicon.ico',
+                    'favicon.png',
+                    'favicon.svg',
+                    'favicon-16x16.png',
+                    'favicon-32x32.png',
+                    'apple-touch-icon.png',
+                    'logo_nias_barat.png',
+                    'logo_nias_barat.svg',
+                    'robots.txt',
+                    'sitemap.xml',
+                ];
+                foreach ($topFiles as $tf) {
+                    $full = $rootDir . '/' . $tf;
+                    if (is_file($full) && is_readable($full)) {
+                        $zip->addFile($full, $tf);
+                        $totalFiles++;
+                        $pendingBatch++;
                     }
-                    $totalFiles++;
                 }
-            };
 
-            $addDirRecursive($rootDir . '/assets', 'assets', 'aistudio');
-            $addDirRecursive($uploadsDir, 'uploads');
+                $alreadyCompressedExt = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'pdf', 'zip', 'mp4'];
+                $addDirRecursive = function ($absDir, $relPrefix, $skipSubdir = null) use (&$zip, &$totalFiles, &$pendingBatch, $flushZipIfNeeded, $alreadyCompressedExt) {
+                    if (!is_dir($absDir)) return;
+                    $it = new RecursiveIteratorIterator(
+                        new RecursiveDirectoryIterator($absDir, FilesystemIterator::SKIP_DOTS)
+                    );
+                    $baseLen = strlen(rtrim($absDir, '/\\')) + 1;
+                    foreach ($it as $fileInfo) {
+                        if (!$fileInfo->isFile() || !$fileInfo->isReadable()) continue;
+                        $fullPath = $fileInfo->getPathname();
+                        $relInside = str_replace('\\', '/', substr($fullPath, $baseLen));
+                        if ($skipSubdir !== null && ($relInside === $skipSubdir || strpos($relInside, $skipSubdir . '/') === 0)) {
+                            continue;
+                        }
+                        $ext = strtolower(pathinfo($fullPath, PATHINFO_EXTENSION));
+                        if ($ext === 'zip' || $ext === 'tmp' || $ext === 'lock') continue;
+                        $entryName = rtrim($relPrefix, '/') . '/' . $relInside;
+                        $zip->addFile($fullPath, $entryName);
+                        if (in_array($ext, $alreadyCompressedExt, true) && method_exists($zip, 'setCompressionName')) {
+                            @$zip->setCompressionName($entryName, ZipArchive::CM_STORE);
+                        }
+                        $totalFiles++;
+                        $pendingBatch++;
+                        $flushZipIfNeeded();
+                    }
+                };
 
-            $readme = "=================================================================\r\n"
-                . "FULL BACKUP PINDAH HOSTING - SIPADES SIROMBU\r\n"
-                . "Tanggal Backup: " . date('Y-m-d H:i:s') . "\r\n"
-                . "Total Aset: " . $totalAsetsNow . " | Total Foto Uploads: " . $totalPhotosNow . "\r\n"
-                . "=================================================================\r\n\r\n"
-                . "CARA PINDAH KE HOSTING CPANEL BARU:\r\n"
-                . "1. Masuk ke cPanel hosting baru -> File Manager -> public_html.\r\n"
-                . "2. Upload file sipades-full-backup-sirombu.zip ini ke public_html.\r\n"
-                . "3. Klik kanan -> Extract ke /public_html.\r\n"
-                . "4. Pastikan file index.html, cpanel-api.php, .htaccess, sipades_database.json,\r\n"
-                . "   folder assets/, dan folder uploads/ berada langsung di public_html.\r\n"
-                . "5. Akses domain baru Anda — seluruh data aset, akun, dan foto langsung aktif.\r\n";
-            $zip->addFromString('PANDUAN-PINDAH-HOSTING.txt', $readme);
-            $totalFiles++;
+                $addDirRecursive($rootDir . '/assets', 'assets', 'aistudio');
+                $addDirRecursive($uploadsDir, 'uploads');
 
-            if (!$zip->close() || !file_exists($tmpZip)) {
+                $readme = "=================================================================\r\n"
+                    . "FULL BACKUP PINDAH HOSTING - SIPADES SIROMBU\r\n"
+                    . "Tanggal Backup: " . date('Y-m-d H:i:s') . "\r\n"
+                    . "Total Aset: " . $totalAsetsNow . " | Total Foto Uploads: " . $totalPhotosNow . "\r\n"
+                    . "=================================================================\r\n\r\n"
+                    . "CARA PINDAH KE HOSTING CPANEL BARU:\r\n"
+                    . "1. Masuk ke cPanel hosting baru -> File Manager -> public_html.\r\n"
+                    . "2. Upload file sipades-full-backup-sirombu.zip ini ke public_html.\r\n"
+                    . "3. Klik kanan -> Extract ke /public_html.\r\n"
+                    . "4. Pastikan file index.html, cpanel-api.php, .htaccess, sipades_database.json,\r\n"
+                    . "   folder assets/, dan folder uploads/ berada langsung di public_html.\r\n"
+                    . "5. Akses domain baru Anda — seluruh data aset, akun, dan foto langsung aktif.\r\n";
+                $zip->addFromString('PANDUAN-PINDAH-HOSTING.txt', $readme);
+                $totalFiles++;
+
+                if (!$zip->close() || !file_exists($tmpZip)) {
+                    @unlink($tmpZip);
+                    return ['ok' => false, 'error' => 'Gagal menyelesaikan penulisan arsip ZIP di server'];
+                }
+
+                if (!@rename($tmpZip, $zipFile)) {
+                    @copy($tmpZip, $zipFile);
+                    @unlink($tmpZip);
+                }
+
+                $sz = @filesize($zipFile) ?: 0;
+                return [
+                    'ok' => true,
+                    'sizeBytes' => $sz,
+                    'sizeMB' => number_format($sz / (1024 * 1024), 2, '.', ''),
+                    'modified' => date('c', @filemtime($zipFile) ?: time()),
+                    'totalFiles' => $totalFiles,
+                ];
+            } catch (Throwable $e) {
                 @unlink($tmpZip);
-                return ['ok' => false, 'error' => 'Gagal menyelesaikan penulisan arsip ZIP di server'];
+                return ['ok' => false, 'error' => 'Kesalahan server saat menyusun ZIP: ' . $e->getMessage()];
             }
-
-            if (!@rename($tmpZip, $zipFile)) {
-                @copy($tmpZip, $zipFile);
-                @unlink($tmpZip);
-            }
-
-            $sz = @filesize($zipFile) ?: 0;
-            return [
-                'ok' => true,
-                'sizeBytes' => $sz,
-                'sizeMB' => number_format($sz / (1024 * 1024), 2, '.', ''),
-                'modified' => date('c', @filemtime($zipFile) ?: time()),
-                'totalFiles' => $totalFiles,
-            ];
         };
 
         if ($buildRequested) {

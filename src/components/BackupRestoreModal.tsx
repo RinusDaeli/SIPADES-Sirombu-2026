@@ -365,6 +365,9 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ isOpen, 
       try {
         info = JSON.parse(infoText);
       } catch {
+        if (!infoRes.ok) {
+          throw new Error(`Server merespon HTTP ${infoRes.status} saat menyusun Full Backup.`);
+        }
         throw new Error(
           'Endpoint Full Backup di cPanel belum diperbarui. Silakan unggah & ekstrak paket sipades-web-sirombu.zip terbaru ke public_html terlebih dahulu.'
         );
